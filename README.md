@@ -1,4 +1,4 @@
-![Nested dark wireframe frames and a calibrated horizon ruler in deep space](assets/banner.jpg)
+![Muted slate-blue, sage, and ochre light diffused across a dark horizon slit](assets/banner.jpg)
 
 <div align="center">
 
@@ -35,9 +35,9 @@ Pi 1.5.x & 1.6.x · Node >= 22.19 · zero runtime dependencies · zero config.
 
 ---
 
-## Every width and height is first-class
+## Mobile friendly
 
-Most status bars clip or explode into five lines the moment you open a tmux split or SSH in from a phone.
+Most status bars clip or explode into five lines the moment you open a tmux split, switch to an iPad, or SSH in from a phone.
 
 Custom Footer ranks every detail and sheds what matters least first — down to a 40×21 phone screen with the keyboard up.
 
