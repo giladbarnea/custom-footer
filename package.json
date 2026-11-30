@@ -24,6 +24,10 @@
   "files": [
     "index.ts",
     "skill-tracker.ts",
+    "assets/banner.jpg",
+    "assets/hero-editor.png",
+    "assets/responsive-widths.png",
+    "assets/cache-and-pace.png",
     "README.md",
     "LICENSE"
   ],
@@ -53,6 +57,7 @@
   "pi": {
     "extensions": [
       "./index.ts"
-    ]
+    ],
+    "image": "https://raw.githubusercontent.com/giladbarnea/custom-footer/main/assets/hero-editor.png"
   }
 }

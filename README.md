@@ -1,49 +1,115 @@
----
-last_updated: 2026-11-15T13-19
----
+![Muted slate-blue, sage, and ochre light diffused across a dark horizon slit](assets/banner.jpg)
 
 <div align="center">
 
 # Custom Footer
 
-**Know how much context remains. See what each turn costs.**
+> **Context, prompt cache, cost, and loaded skills — ranked to fit any screen.**
 
-[![pi extension](https://img.shields.io/badge/pi-extension-blueviolet)](https://github.com/earendil-works/pi)
-[![npm](https://img.shields.io/npm/v/%40giladbarnea%2Fpi-custom-footer)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
-[![license](https://img.shields.io/github/license/giladbarnea/custom-footer)](LICENSE)
+[![Pi extension](https://shieldcn.dev/badge/pi-extension.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
+[![npm downloads](https://shieldcn.dev/npm/dm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
+[![CI tests](https://shieldcn.dev/github/ci/giladbarnea/custom-footer.svg?workflow=test.yml&branch=main&variant=secondary)](https://github.com/giladbarnea/custom-footer/actions/workflows/test.yml)
+[![Pi 1.5 and 1.6](https://shieldcn.dev/badge/Pi-1.5_%7C_1.6.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![zero dependencies](https://shieldcn.dev/badge/zero_dependencies.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/package.json)
+[![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=secondary)](https://www.typescriptlang.org/)
+[![MIT license](https://shieldcn.dev/github/license/giladbarnea/custom-footer.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/LICENSE)
+
+A live, theme-native cockpit around [Pi](https://github.com/earendil-works/pi)’s editor — built from a 40-column phone up to a wide desktop.
 
 </div>
 
-A Pi footer that puts your session’s context, cache usage, cost, and loaded skills around the editor.
+![Custom Footer wrapping the Pi editor: model, thinking level, session name and ID, and loaded skills with token ages above; git branch, cwd pill, context gauge, cost, prompt cache hit rate, and live warm countdown below](assets/hero-editor.png)
 
-**Mobile-friendly and optimized for multiplexers.** It works on a phone with the keyboard up, in a narrow tmux pane, and on a wide desktop. Every line drops its least important detail first, so you keep the facts that matter at any size.
+*Model, thinking, session ID, and loaded skills above the editor; place, context, spend, cache health, and warmth below.*
+
+---
+
+## Install
 
 ```sh
 pi install npm:@giladbarnea/pi-custom-footer
 ```
 
-Supports Pi 1.5.x and 1.6.x, the latest stable minor and its predecessor.
+Pi 1.5.x & 1.6.x · Node >= 22.19 · zero runtime dependencies · zero config.
 
-Above the editor, see your model, thinking level, session name and ID. Loaded skills get their own row, with token ages. Compaction and context edits remove skills whose loaded text is no longer present verbatim. Restoring that text restores the skill. A skill read inside a codemode script counts when the script output carries that read verbatim. Pi does not keep nested read results, so the footer records the read text in a custom session entry that is never sent to the model.
+---
 
-Below the editor, see:
+## Mobile friendly
 
-- **Context remaining at a glance:** a color-graded gauge and used/window tokens.
-- **Cost across the conversation:** cumulative cost and average cost per assistant turn.
-- **Cache behavior:** session hit rate, with reused tokens when there is room (`97.6% session (38M reused)`), and the last message as `hit 100%` or `miss 45%`. A hit means more than 90% of the prompt was read from the cache. Like Pi’s own notice, a miss that re-billed cached tokens shows what it cost and why it happened: an idle gap or a model switch.
-- **How long the cache stays warm:** `warm for 26m`, live: the footer redraws once a minute. It counts down to the latest of three times: the last request or cache warm plus the model’s cache lifetime; the end of Pi’s own idle warming, when Pi will refresh this context; and a deadline set with pi-keep-cache-warm in this Pi session. Once that time has passed, the fact hides. Pi’s idle warming counts on Pi 1.5.1 and later; earlier versions show last touch plus lifetime. Models without a declared cache lifetime, such as OpenAI and Codex, show nothing.
-- **Where you are:** Git branch, dirty marker, directory, and other extensions’ status messages.
-- **Subscription pace:** this week’s pace against the target rate, as `pace ━━━━●┊─── 1.07× ≤ target 1.18× · resets in 12h`. With less room, it reads `pace ≤ target (1.18×)`, then `pace ≤ 1.18×`. The sign turns to `>` when you are over budget, and the dot passes the time marker. A reading more than 30 minutes old adds its age, such as `· 2h old`. The age outlasts the pace bar and goes before the rest of the pace. Optional: shown only when a `quota` cache file exists.
+Most status bars clip or explode into five lines the moment you open a tmux split, switch to an iPad, or SSH in from a phone.
 
-The layout follows your Pi theme. The header and the footer each take the fewest lines they can. To fit, the footer first drops the optional reused-token suffix, before any other detail or fact. It then drops the pace bar and labels, round readings, remove whitespace, and drop the branch icon. The cache time drops its label (`26m`). A hit or miss drops its percentage. Only then does the footer hide facts: the `sub` mark of a subscription, a stale reading's age, the pace reading with its reset time, the last message's plain `hit` or `miss`, the token counts, the session hit rate, the word `target`, the cache time, and last the cost per turn. The target rate stays down to `pace ≤ 1.18×`. A cache miss drops its re-billed tokens early. It keeps its cause until every one of those facts has hidden, and keeps its cost to the end. Last, the target rate hides only where it alone would add a line.
+Custom Footer ranks every detail and sheds what matters least first — down to a 40×21 phone screen with the keyboard up.
 
-Skills get one row for every eight terminal rows past the first six, with a minimum of one. A 21-row phone screen gets one row, a 27-row screen two, and a 34-row screen three. To fit, the row first drops token ages, then separators, then shortens long names in the middle (`caut…ctor`). Only then does it hide skills from the end, behind a `+N` count at the end of the last row.
+![The same live Pi session rendered at four terminal sizes: 146x40 desktop, 98x30 tmux split, 56x24 narrow pane, and 44x21 phone over SSH](assets/responsive-widths.png)
 
-**Resize without rescanning the conversation.** The header and footer share cached values. Session changes refresh them, including forks and compaction.
+*The same live session from desktop to phone over SSH. Skill rows scale with terminal height.*
 
-Skill age measures context-token growth since the first response after a skill load. Cache misses mirror Pi’s own miss accounting: the tokens re-billed since the last request or cache warm, their extra cost over cache reads, and the idle time. Costs use the model’s reported pricing, including when you use a subscription. Numbers show two decimal places below 10, one from 10, and none from 100.
+- **Width-ranked:** drops suffixes, labels, rounding, and icons before hiding any fact.
+- **Zero-cost resize:** header and footer share one cached snapshot and never rescan history on resize.
 
-The pace comes from `~/.cache/quota/provider-usage.json` (or under `XDG_CACHE_HOME`), which the author’s `quota` tool writes. That tool is not public yet, and without the file the footer shows no pace. The reading is for the pool of the session’s model: Claude, Fable or Codex. The footer only reads that file. It never runs `quota` and never fetches. Pace, sign and target share one color from `quota`’s heat map, read as pace over target: green within 5% of the target, bluer the slower you burn, redder the faster. A Fable session shows Fable’s target capped by the room left in the shared Claude week.
+---
+
+## Prompt cache that explains itself
+
+See cache health while you can still act on it.
+
+- **Session reuse & last turn:** `98.8% session (2.0M reused)` plus `hit 99%` / `miss 45%` (`> 90%` cached = hit).
+- **Miss alerts that stick:** flags idle gaps or model switches with extra cost (`miss after 6m idle: 199k re-billed $0.38`) — **outranking routine stats** on narrow screens.
+- **Live warm countdown:** `warm for 26m`, ticking every minute across cache TTL, Pi 1.5.1+ idle warming, and [`pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm).
+
+![Three rendered footer states: healthy and warm with quiet green ramps; a 6-minute idle cache miss at full width, 44 columns, and 34 columns; and high context pressure with an over-budget weekly quota pace bar](assets/cache-and-pace.png)
+
+*Quiet when healthy. Loud only when something needs action.*
+
+---
+
+## Loaded skills, with context depth
+
+A row above the editor lists every skill still in context alongside its **token age** (`tdd -18k`) — how far context has grown since it loaded.
+
+- **Every load path:** tracks `/skill`, direct `read`, and nested `read` inside codemode scripts.
+- **Truthful across edits:** compaction, forks, and native context edits drop skills removed verbatim and restore them if brought back.
+- **Height-aware:** 1 row at 21 terminal rows, 2 at 22–29, 3 at 30–37; sheds ages → separators → middle-truncation (`caut…ctor`) → `+N`.
+
+---
+
+## Theme-native color grammar
+
+Zero hardcoded colors. Truecolor RGB blending from your active Pi theme, with clean 256-color fallback.
+
+- **Ramps for measurements:** context, cache, and pace stay muted when healthy and heat up only when actionable.
+- **Families for categories:** place (`branch` + `cwd/` pill), spend (`$1.69 sub`), machine (model/thinking), and skills each hold one steady hue.
+- **Zero clutter:** strips redundant cwd prefixes from session names, scales decimals by magnitude (`$1.69`, `$12.3`, `$123`), and renders other extensions’ statuses below.
+
+---
+
+## Under the hood
+
+### Shrink order
+
+Each region picks the fullest state that achieves the fewest lines:
+
+- **Footer formatting:** `(reused)` suffix → pace bar & `resets in` → labels → cache share & rounded cost → padding & separators → branch icon.
+- **Footer facts:** `sub` → stale pace age → pace & reset time → plain `hit`/`miss` → token counts → session hit rate → `target` → warm time → cost/turn → miss cause *(keeps cost)* → target rate *(only if it alone adds a line)*.
+- **Header:** separators → thinking (`high` → `h`) → session ID (first two segments).
+- **Skills:** token ages → separators → middle-truncate (`caut…ctor`, 4 chars/side) → `+N`.
+
+### Optional weekly quota pace
+
+`pace ━━━━●┊─── 1.07× ≤ target 1.18× · resets in 12h`
+
+- **Passive & offline:** reads `~/.cache/quota/provider-usage.json` (Claude, Fable, or Codex) — never runs commands or fetches; hidden if absent.
+- **Heat-mapped:** dot passes `┊` and `≤` flips to `>` when over budget; readings past 30m show their age (`· 2h old`).
+
+### Works well with
+
+- [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm) — extends the live `warm for` countdown while armed.
+- [`@giladbarnea/pi-self-edit-context`](https://github.com/giladbarnea/pi-self-edit-context) — native context edits immediately update tracked skills.
+- [`@giladbarnea/pi-context-auto-heads-up`](https://github.com/giladbarnea/pi-context-auto-heads-up) — gives the agent itself a heads-up at 50% / 75% / 90% context.
+- [`@giladbarnea/pi-simple-team`](https://github.com/giladbarnea/pi-simple-team) — flat, live multi-agent teams in Pi.
+
+---
 
 ## Development
 
@@ -53,4 +119,4 @@ npm test
 npm run check
 ```
 
-Tests cover rendered values, skill tracking, cache reuse, session changes, forks, compaction, and native context edits. SDK tests use a local scripted provider, with no external model calls.
+Offline tests cover 30–240 column layouts, height-scaled skills, Pi cache-miss parity, expiry timing, forks, compaction, and context edits.
