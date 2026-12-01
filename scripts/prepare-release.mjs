@@ -2,16 +2,22 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 
 const packageMetadata = JSON.parse(readFileSync("package.json", "utf8"));
-const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(packageMetadata.name)}/latest`);
+const registryPackage = `https://registry.npmjs.org/${encodeURIComponent(packageMetadata.name)}`;
+let version = packageMetadata.version;
+const tagAtHead = execFileSync("git", ["tag", "--list", `v${version}`, "--points-at", "HEAD"], { encoding: "utf8" }).trim();
+const currentRelease = tagAtHead ? await fetch(`${registryPackage}/${encodeURIComponent(version)}`) : null;
+if (currentRelease?.ok) {
+  console.log(`Version ${version} is already published for ${process.env.TESTED_SHA}.`);
+  process.exit(0);
+}
+if (currentRelease && currentRelease.status !== 404) {
+  throw new Error(`Cannot check npm version ${version}: HTTP ${currentRelease.status}`);
+}
+const response = await fetch(`${registryPackage}/latest`);
 if (!response.ok && response.status !== 404) {
   throw new Error(`Cannot read npm release: HTTP ${response.status}`);
 }
 const publishedVersion = response.ok ? (await response.json()).version : undefined;
-let version = packageMetadata.version;
-if (publishedVersion === version && execFileSync("git", ["tag", "--list", `v${version}`, "--points-at", "HEAD"], { encoding: "utf8" }).trim()) {
-  console.log(`Version ${version} is already published for ${process.env.TESTED_SHA}.`);
-  process.exit(0);
-}
 if (publishedVersion === version) {
   execFileSync("npm", ["version", "patch", "-m", "Release %s [skip ci]"], { stdio: "inherit" });
   version = JSON.parse(readFileSync("package.json", "utf8")).version;
