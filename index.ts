@@ -38,8 +38,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import * as piAi from "@earendil-works/pi-ai";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs, getPromptCacheTtlMs, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
@@ -714,23 +713,8 @@ function formatRemaining(milliseconds: number): string {
 // When the prompt cache is really gone: the latest of three times. The last
 // touch plus the model's cache lifetime. Pi's own idle-warming horizon, when Pi
 // will refresh this context. And an armed pi-keep-cache-warm deadline, when
-// that extension runs in this Pi process. Pi's warming policy comes from pi-ai,
-// which exports it since Pi 1.5.1. Without it, or without idle warming (the
-// default since Pi 1.5.1), the time is last touch plus lifetime.
-
-/** Pi's idle cache-warming policy, exported by pi-ai since Pi 1.5.1. */
-type PiWarmingPolicy = {
-	evaluateCacheWarming(model: Model<Api>, promptTokens: number, phase: "idle"): { action: "warm" | "stop" };
-	getCacheWarmingDelayMs(ttlMs: number): number | undefined;
-	getPromptCacheTtlMs(model: Model<Api>): number | undefined;
-	CACHE_WARMING_MAX_IDLE_AGE_MS: number;
-};
-const piWarming = piAi as unknown as Partial<PiWarmingPolicy>;
-/** Pi's own lifetime lookup where pi-ai exports it, else the same lookup on the model's `promptCache`. */
-const promptCacheTtlMs = piWarming.getPromptCacheTtlMs ?? ((model: Model<Api>): number | undefined => {
-	const seconds = model.promptCache?.[process.env.PI_CACHE_RETENTION === "long" ? "long" : "short"];
-	return seconds === undefined ? undefined : seconds * 1000;
-});
+// that extension runs in this Pi process. Pi's warming policy comes from pi-ai.
+// Without idle warming, the time is last touch plus lifetime.
 
 type KeepCacheWarmData = { kind: "arm"; deadline: string } | { kind: "warm"; provider: string; model: string } | { kind: "stop" };
 type CacheExpiryInputs = {
@@ -745,7 +729,7 @@ type CacheExpiryInputs = {
  * A compaction or branch summary starts over: the next request misses anyway.
  */
 function cacheExpiresAt(branch: readonly SessionEntry[], { model, warmingMode, keepCacheWarmSince }: CacheExpiryInputs): number | null {
-	const lifetimeMs = promptCacheTtlMs(model);
+	const lifetimeMs = getPromptCacheTtlMs(model, undefined);
 	if (lifetimeMs === undefined) return null;
 	const isCurrentModel = (provider: string, id: string) => provider === model.provider && id === model.id;
 	let lastTouch: number | undefined;
@@ -775,11 +759,10 @@ function cacheExpiresAt(branch: readonly SessionEntry[], { model, warmingMode, k
 }
 
 /** When Pi's own idle warming lets the cache go: the last refresh inside Pi's idle limit after the last request, plus the lifetime.
- * Null when Pi will not refresh this context: no exported policy, a mode other than "idle", or Pi's cost rule says stop.
+ * Null when Pi will not refresh this context: a mode other than "idle", or Pi's cost rule says stop.
  */
 function piIdleHorizon(model: Model<Api>, warmingMode: string, lifetimeMs: number, lastRequest: { at: number; promptTokens: number } | undefined): number | null {
-	const { evaluateCacheWarming, getCacheWarmingDelayMs, CACHE_WARMING_MAX_IDLE_AGE_MS } = piWarming;
-	if (!lastRequest || warmingMode !== "idle" || !evaluateCacheWarming || !getCacheWarmingDelayMs || CACHE_WARMING_MAX_IDLE_AGE_MS === undefined) return null;
+	if (!lastRequest || warmingMode !== "idle") return null;
 	const delayMs = getCacheWarmingDelayMs(lifetimeMs);
 	if (delayMs === undefined || evaluateCacheWarming(model, lastRequest.promptTokens, "idle").action !== "warm") return null;
 	return lastRequest.at + Math.floor(CACHE_WARMING_MAX_IDLE_AGE_MS / delayMs) * delayMs + lifetimeMs;
@@ -968,9 +951,9 @@ export default function (pi: ExtensionAPI) {
 			session: getDisplaySession(currentCtx, currentCtx.cwd || ".", pi),
 			pace: readPace(model, Date.now()),
 			// Read Pi's settings and tools only for a model with a known cache lifetime.
-			cacheExpiresAt: model && promptCacheTtlMs(model) !== undefined ? cacheExpiresAt(branch, {
+			cacheExpiresAt: model && getPromptCacheTtlMs(model, undefined) !== undefined ? cacheExpiresAt(branch, {
 				model,
-				// Pi's own default for the setting, which changed to "idle" in Pi 1.5.1.
+				// Pi's own default for the setting.
 				warmingMode: SettingsManager.inMemory(pi.getSettings()).getCacheWarmingMode(),
 				keepCacheWarmSince: pi.getAllTools().some((tool) => tool.name === KEEP_CACHE_WARM_TOOL) ? loadedAt : null,
 			}) : null,
