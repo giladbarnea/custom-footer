@@ -10,7 +10,7 @@
 [![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
 [![npm downloads](https://shieldcn.dev/npm/dm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
 [![CI tests](https://shieldcn.dev/github/ci/giladbarnea/custom-footer.svg?workflow=test.yml&branch=main&variant=secondary)](https://github.com/giladbarnea/custom-footer/actions/workflows/test.yml)
-[![Pi 1.5 and 1.6](https://shieldcn.dev/badge/Pi-1.5_%7C_1.6.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![Pi 1.7 and 1.8](https://shieldcn.dev/badge/Pi-1.7_%7C_1.8.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![zero dependencies](https://shieldcn.dev/badge/zero_dependencies.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/package.json)
 [![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=secondary)](https://www.typescriptlang.org/)
 [![MIT license](https://shieldcn.dev/github/license/giladbarnea/custom-footer.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/LICENSE)
@@ -31,7 +31,7 @@ A live, theme-native cockpit around [Pi](https://github.com/earendil-works/pi)�
 pi install npm:@giladbarnea/pi-custom-footer
 ```
 
-Pi 1.5.x & 1.6.x · Node >= 22.19 · zero runtime dependencies · zero config.
+Pi 1.7.x & 1.8.x · Node >= 22.19 · zero runtime dependencies · zero config.
 
 ---
 
@@ -56,7 +56,7 @@ See cache health while you can still act on it.
 
 - **Session reuse & last turn:** `98.8% session (2.0M reused)` plus `hit 99%` / `miss 45%` (`> 90%` cached = hit).
 - **Miss alerts that stick:** flags idle gaps or model switches with extra cost (`miss after 6m idle: 199k re-billed $0.38`) — **outranking routine stats** on narrow screens.
-- **Live warm countdown:** `warm for 26m`, ticking every minute across cache TTL, Pi 1.5.1+ idle warming, and [`pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm).
+- **Live warm countdown:** `warm for 26m`, ticking every minute across cache TTL, Pi's idle warming, and [`pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm).
 
 ![Three rendered footer states: healthy and warm with quiet green ramps; a 6-minute idle cache miss at full width, 44 columns, and 34 columns; and high context pressure with an over-budget weekly quota pace bar](assets/cache-and-pace.png)
 

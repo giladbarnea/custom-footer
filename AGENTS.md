@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-15T13-19
+last_updated: 2026-12-05T09-30
 ---
 
 # custom-footer
@@ -19,4 +19,4 @@ This standard is a product requirement, not polish. A change that works at one s
 
 The cache-miss numbers mirror Pi's `detectMiss` in `dist/core/cache-stats.js`, which Pi does not export. `tests/miss-parity.mjs` checks them against Pi's real code. If it fails after a Pi update, re-sync the mirror in `index.ts`.
 
-The cache expiry uses Pi's exported warming policy (`evaluateCacheWarming`, `getCacheWarmingDelayMs`, `CACHE_WARMING_MAX_IDLE_AGE_MS`, `getPromptCacheTtlMs`) and Pi's own `cacheWarming` default through `SettingsManager`. Two pieces mirror Pi: the lifetime lookup on `model.promptCache`, used only where pi-ai does not export `getPromptCacheTtlMs` (before Pi 1.5.1), and the idle horizon, the last refresh of `CacheWarmer` inside its idle limit. `tests/expiry.mjs` pins both with Pi's numbers and fails loudly when they change.
+The cache expiry uses Pi's exported warming policy (`evaluateCacheWarming`, `getCacheWarmingDelayMs`, `CACHE_WARMING_MAX_IDLE_AGE_MS`, `getPromptCacheTtlMs`) and Pi's own `cacheWarming` default through `SettingsManager`. One piece mirrors Pi: the idle horizon, the last refresh of `CacheWarmer` inside its idle limit. `tests/expiry.mjs` pins it with Pi's numbers and fails loudly when they change.
