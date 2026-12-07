@@ -8,6 +8,10 @@ if (!response.ok && response.status !== 404) {
 }
 const publishedVersion = response.ok ? (await response.json()).version : undefined;
 let version = packageMetadata.version;
+if (publishedVersion === version && execFileSync("git", ["tag", "--list", `v${version}`, "--points-at", "HEAD"], { encoding: "utf8" }).trim()) {
+  console.log(`Version ${version} is already published for ${process.env.TESTED_SHA}.`);
+  process.exit(0);
+}
 if (publishedVersion === version) {
   execFileSync("npm", ["version", "patch", "-m", "Release %s [skip ci]"], { stdio: "inherit" });
   version = JSON.parse(readFileSync("package.json", "utf8")).version;

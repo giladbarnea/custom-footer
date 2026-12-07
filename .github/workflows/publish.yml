@@ -67,8 +67,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           node scripts/prepare-release.mjs
       - name: Publish to npm
+        if: steps.release.outputs.version != ''
         run: npm publish --access public
       - name: Create GitHub release
+        if: steps.release.outputs.version != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
