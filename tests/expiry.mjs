@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
-import * as piAi from "@earendil-works/pi-ai";
+import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs } from "@earendil-works/pi-ai";
 import { getModels } from "@earendil-works/pi-ai/compat";
 import { VERSION as piVersion } from "@earendil-works/pi-coding-agent";
 
@@ -17,35 +17,26 @@ const cacheHome = mkdtempSync(join(tmpdir(), "pi-custom-footer-expiry-"));
 process.env.XDG_CACHE_HOME = cacheHome;
 delete process.env.PI_CACHE_RETENTION;
 
-const [major, minor, patch] = piVersion.split(".").map(Number);
-const policyExported = typeof piAi.evaluateCacheWarming === "function";
-equal(policyExported, major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 1))), `Pi ${piVersion}: evaluateCacheWarming must be exported from Pi 1.5.1 on, and only there`);
-console.log(`Pi ${piVersion}: evaluateCacheWarming ${policyExported ? "exported: Pi's idle horizon applies" : "not exported: the footer falls back to last touch + lifetime"}`);
-
 const minute = 60_000;
 const start = Date.UTC(2026, 0, 1, 17, 0);
 let now = start - 10 * minute;
 Date.now = () => now;
 
-// The first Anthropic model Pi would keep warm at full context, or on Pi without the policy the first with a lifetime.
-const warmable = (model) => !policyExported || piAi.evaluateCacheWarming(model, model.contextWindow, "idle").action === "warm";
+// The first Anthropic model Pi would keep warm at full context.
+const warmable = (model) => evaluateCacheWarming(model, model.contextWindow, "idle").action === "warm";
 const model = getModels("anthropic").find((candidate) => candidate.promptCache?.short && warmable(candidate));
 ok(model, `Pi ${piVersion} must ship an Anthropic model with a cache lifetime`);
 const lifetimeMs = model.promptCache.short * 1000;
 equal(lifetimeMs, 5 * minute, "The worked times below assume Pi's 5-minute lifetime");
-if (policyExported) {
-	equal(piAi.getCacheWarmingDelayMs(lifetimeMs), 4.5 * minute, "The worked times below assume Pi refreshes every 4.5 minutes");
-	equal(piAi.CACHE_WARMING_MAX_IDLE_AGE_MS, 30 * minute, "The worked times below assume Pi's 30-minute idle limit");
-}
+equal(getCacheWarmingDelayMs(lifetimeMs), 4.5 * minute, "The worked times below assume Pi refreshes every 4.5 minutes");
+equal(CACHE_WARMING_MAX_IDLE_AGE_MS, 30 * minute, "The worked times below assume Pi's 30-minute idle limit");
 // Pi's cost rule decides by prompt size: the smallest size it warms, found with Pi's own function.
 let warmFrom = model.contextWindow;
-if (policyExported) {
-	let low = 1;
-	while (low < warmFrom) {
-		const middle = Math.floor((low + warmFrom) / 2);
-		if (piAi.evaluateCacheWarming(model, middle, "idle").action === "warm") warmFrom = middle;
-		else low = middle + 1;
-	}
+let low = 1;
+while (low < warmFrom) {
+	const middle = Math.floor((low + warmFrom) / 2);
+	if (evaluateCacheWarming(model, middle, "idle").action === "warm") warmFrom = middle;
+	else low = middle + 1;
 }
 const below = warmFrom - 1;
 const codex = getModels("openai-codex")[0];
@@ -119,10 +110,6 @@ const show = (scenario, state) => {
 };
 /** The expiry fact in the widest footer, or "none". */
 const expiry = () => (footerAt(200).join("\n").match(/warm for \S+/) ?? ["none"])[0];
-const piHorizon = policyExported;
-
-const piOr = (withPolicy, without) => (piHorizon ? withPolicy : without);
-
 // Last touch + lifetime: streaming mode never warms an idle cache. The full line, at every width of the ladder.
 show("streaming", { settings: { cacheWarming: "streaming" }, branch: [turn(start, 100_000)], now: start + minute });
 deepEqual(footerAt(200), [`  workspace/  · context ▅50%  100k / 200k tokens · $0.50  $0.50/turn · cache 100% session (100k reused) · hit 100% · warm for 4m`],
@@ -138,10 +125,9 @@ deepEqual(footerAt(28), [" workspace/ ▅50% $1"], "The cost per turn hides afte
 
 // Pi's idle horizon: Pi refreshes every 4.5 minutes within 30 idle minutes (6 refreshes, the last at 27m), then the lifetime: 32m.
 show("idle above", { settings: {}, branch: [turn(start, warmFrom)], now: start + minute });
-equal(expiry(), piOr("warm for 31m", "warm for 4m"),
-	piHorizon ? "Pi's default idle warming must extend the cache to its last refresh inside 30 minutes" : "Pi before 1.5.1 must fall back to last touch + lifetime");
+equal(expiry(), "warm for 31m", "Pi's default idle warming must extend the cache to its last refresh inside 30 minutes");
 show("idle explicit", { settings: { cacheWarming: "idle" }, branch: [turn(start, warmFrom)], now: start + minute });
-equal(expiry(), piOr("warm for 31m", "warm for 4m"), "An explicit idle setting must give the same time");
+equal(expiry(), "warm for 31m", "An explicit idle setting must give the same time");
 show("idle below", { settings: {}, branch: [turn(start, below)], now: start + minute });
 equal(expiry(), "warm for 4m", "Below Pi's cost-rule size, Pi does not warm: last touch + lifetime");
 show("off", { settings: { cacheWarming: "off" }, branch: [turn(start, warmFrom)], now: start + minute });
@@ -158,11 +144,11 @@ equal(expiry(), "warm for 59m", "An armed deadline later than Pi's horizon must 
 show("armed past an hour", { tools: keepWarmTool, branch: [turn(start, 100_000), keepWarm(start + minute, { kind: "arm", deadline: new Date(start + 125 * minute).toISOString() })], now: start + minute });
 equal(expiry(), "warm for 2h4m", "Past an hour, the time left reads in hours and minutes");
 show("armed, not loaded", { tools: [], branch: armed, now: start + minute });
-equal(expiry(), piOr(100_000 >= warmFrom ? "warm for 31m" : "warm for 4m", "warm for 4m"), "Entries without the loaded extension must not count");
+equal(expiry(), 100_000 >= warmFrom ? "warm for 31m" : "warm for 4m", "Entries without the loaded extension must not count");
 show("armed before load", { tools: keepWarmTool, branch: [turn(start - 20 * minute, warmFrom), keepWarm(start - 15 * minute, { kind: "arm", deadline: new Date(start + 60 * minute).toISOString() }), turn(start, warmFrom)], now: start + minute });
-equal(expiry(), piOr("warm for 31m", "warm for 4m"), "An arm written before this process loaded the footer must not count");
+equal(expiry(), "warm for 31m", "An arm written before this process loaded the footer must not count");
 show("stopped", { tools: keepWarmTool, branch: [...armed, keepWarm(start + 20 * minute, { kind: "stop", reason: "test", warms: 0, cost: 0 })], now: start + 21 * minute });
-equal(expiry(), piOr(100_000 >= warmFrom ? "warm for 11m" : "none", "none"), "A stop must end the deadline, and must not count as a touch");
+equal(expiry(), 100_000 >= warmFrom ? "warm for 11m" : "none", "A stop must end the deadline, and must not count as a touch");
 show("keep warm touch", {
 	settings: { cacheWarming: "streaming" }, tools: keepWarmTool, now: start + 41 * minute,
 	branch: [...armed, keepWarm(start + 40 * minute, { kind: "warm", provider: model.provider, model: model.id, usage: usage(warmFrom, 1_000) }), keepWarm(start + 40.5 * minute, { kind: "stop" })],

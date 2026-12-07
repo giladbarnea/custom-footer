@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 
 import { deepEqual } from "node:assert/strict";
+import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { mock } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { getLoadedSkills: getProjectedLoadedSkills } = await jiti.import("../skill-tracker.ts");
+const { getLoadedSkills: getProjectedLoadedSkills, isCopyCurrent } = await jiti.import("../skill-tracker.ts");
 const projectedEntries = (messages) => messages.map((message) => ({ sourceEntry: { type: "message", message }, messages: [message] }));
-const getLoadedSkills = (messages, skills, cwd) => getProjectedLoadedSkills(projectedEntries(messages), skills, cwd, new Map());
+const getLoadedSkills = (messages, skills, cwd) => getProjectedLoadedSkills(projectedEntries(messages), skills, cwd, new Map())
+	.map(({ name, loadedAtTokens }) => ({ name, loadedAtTokens }));
+// Setting the interval mock before the footer loads lets the tests run its minute tick by hand.
+mock.timers.enable({ apis: ["setInterval"] });
 const customFooterModule = await jiti.import("../index.ts");
 const customFooter = customFooterModule.default ?? customFooterModule;
 
@@ -26,9 +33,17 @@ function usage(promptTokens, output = 10_000) {
 }
 
 const cwd = "/workspace";
+const skillRoot = mkdtempSync(join(tmpdir(), "footer-skills-"));
+process.on("exit", () => rmSync(skillRoot, { recursive: true, force: true }));
+function writeSkill(relativePath, content) {
+	const filePath = join(skillRoot, relativePath);
+	mkdirSync(dirname(filePath), { recursive: true });
+	writeFileSync(filePath, content);
+	return filePath;
+}
 const skills = [
-	{ name: "ai-to-leader", filePath: "/skills/ai-to-leader/SKILL.md" },
-	{ name: "tdd", filePath: "/skills/tdd/SKILL.md" },
+	{ name: "ai-to-leader", filePath: writeSkill("ai-to-leader/SKILL.md", "skill contents") },
+	{ name: "tdd", filePath: join(skillRoot, "tdd/SKILL.md") },
 ];
 const directReadMessages = [
 	{
@@ -38,7 +53,7 @@ const directReadMessages = [
 				type: "toolCall",
 				id: "read-leader",
 				name: "read",
-				arguments: { path: "/skills/ai-to-leader/SKILL.md", offset: 1, limit: 2000 },
+				arguments: { path: skills[0].filePath, offset: 1, limit: 2000 },
 			},
 		],
 		stopReason: "toolUse",
@@ -507,5 +522,251 @@ for (const { columns, rows, skillRows } of [
 		`A ${columns}x${rows} phone pane must give skills ${skillRows} rows, got ${renderedSkillRows.length}: ${JSON.stringify(renderedSkillRows)}`,
 	);
 }
+
+// ── The changed-skill asterisk (custom-footer#18) ──────────────────────────
+// A skill is "changed" when its latest copy in the window no longer matches its file on disk.
+
+const readCall = (id, path, args = {}) => ({
+	role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path, ...args } }],
+	stopReason: "toolUse", timestamp: 500, usage: usage(1_000),
+});
+const readResult = (id, text) => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text }], isError: false, timestamp: 501 });
+const read = (id, path, text, args) => [readCall(id, path, args), readResult(id, text)];
+// The block Pi's `_expandSkillCommand` writes into the user message.
+const piBlock = (name, filePath, body) => ({
+	role: "user",
+	content: [{ type: "text", text: `<skill name="${name}" location="${filePath}">\nReferences are relative to ${dirname(filePath)}.\n\n${body}\n</skill>` }],
+	timestamp: 502,
+});
+const fileText = (filePath) => {
+	try {
+		return fs.readFileSync(filePath, "utf8");
+	} catch {
+		return null;
+	}
+};
+function marksOf(entries, locations, nestedReadTexts = new Map()) {
+	return Object.fromEntries(getProjectedLoadedSkills(entries, locations, cwd, nestedReadTexts).map(({ name, copy }) => [
+		name, copy === null ? "unverifiable" : isCopyCurrent(copy, fileText(copy.filePath)) ? "clean" : "changed",
+	]));
+}
+
+const cleanupBody = "# Cleanup\n\nLeave no loose ends.\nReclaim disk space.";
+const cleanupFile = `---\nname: cleanup\ndescription: Close out work.\n---\n${cleanupBody}\n`;
+const cleanupLines = cleanupFile.split("\n");
+const cleanup = { name: "cleanup", filePath: writeSkill("cleanup/SKILL.md", cleanupFile) };
+const setCleanup = (content) => writeFileSync(cleanup.filePath, content);
+const markOf = (messages, location = cleanup) => marksOf(projectedEntries(messages), [location])[location.name];
+const expectMark = (messages, expected, message, location) => deepEqual(markOf(messages, location), expected, message);
+
+// A /skill block compares with the body Pi builds from the file: no frontmatter, trimmed.
+const cleanupBlock = [piBlock("cleanup", cleanup.filePath, cleanupBody)];
+expectMark(cleanupBlock, "clean", "A /skill block that matches its file must be clean");
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+expectMark(cleanupBlock, "changed", "A /skill block whose file body changed must be marked");
+setCleanup(cleanupFile.replace("Close out work.", "Close out all work."));
+expectMark(cleanupBlock, "clean", "A frontmatter-only change must leave a /skill block clean: the block never held the frontmatter");
+const invalidFrontmatter = cleanupFile.replace("description: Close out work.", "description: Use when: closing out");
+setCleanup(invalidFrontmatter);
+expectMark(cleanupBlock, "changed", "A /skill block whose file Pi can no longer parse must be marked, not throw");
+expectMark(read("invalid-yaml", cleanup.filePath, invalidFrontmatter), "clean", "A read never parses frontmatter, so invalid YAML that matches its copy stays clean");
+setCleanup(cleanupFile);
+
+// A complete read holds the whole file, frontmatter included.
+const completeRead = read("complete", cleanup.filePath, cleanupFile);
+expectMark(completeRead, "clean", "A complete read that matches its file must be clean");
+setCleanup(cleanupFile.replace("Close out work.", "Close out all work."));
+expectMark(completeRead, "changed", "A frontmatter-only change must mark a complete read, which held the frontmatter");
+setCleanup(`${cleanupFile}Appended line.\n`);
+expectMark(completeRead, "changed", "Lines appended after a complete read must mark it");
+setCleanup(`${cleanupFile}\n`);
+expectMark(completeRead, "changed", "A blank line appended after a complete read must mark it: the read ran to the end of the file");
+setCleanup(cleanupFile);
+expectMark(
+	read("toolkit-nulls", cleanup.filePath, cleanupFile, { offset: null, limit: null }),
+	"clean",
+	"A complete read persisted with offset: null and limit: null, as pi-output-data-toolkit stores it, must be clean",
+);
+
+// A line range compares only the lines it delivered.
+const rangeRead = read(
+	"range", cleanup.filePath,
+	`${cleanupLines.slice(4, 7).join("\n")}\n\n[2 more lines in file. Use offset=8 to continue.]`,
+	{ offset: 5, limit: 3 },
+);
+expectMark(rangeRead, "clean", "An offset/limit read that matches its lines must be clean");
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+expectMark(rangeRead, "clean", "A change outside an offset/limit read's lines must leave it clean");
+setCleanup(cleanupFile.replace("Leave no", "Leave zero"));
+expectMark(rangeRead, "changed", "A change inside an offset/limit read's lines must mark it");
+setCleanup(cleanupFile);
+
+// Pi's own truncation keeps the head of the file and ends with a notice.
+for (const notice of ["[Showing lines 1-4 of 9. Use offset=5 to continue.]", "[Showing lines 1-4 of 9 (50.0KB limit). Use offset=5 to continue.]"]) {
+	const truncatedRead = read("truncated", cleanup.filePath, `${cleanupLines.slice(0, 4).join("\n")}\n\n${notice}`);
+	expectMark(truncatedRead, "clean", `A truncated read must compare its delivered head as a line range: ${notice}`);
+	setCleanup(cleanupFile.replace("Reclaim", "Free"));
+	expectMark(truncatedRead, "clean", `A change past a truncated read's head must leave it clean: ${notice}`);
+	setCleanup(cleanupFile.replace("Close out work.", "Close out all work."));
+	expectMark(truncatedRead, "changed", `A change inside a truncated read's head must mark it: ${notice}`);
+	setCleanup(cleanupFile);
+}
+
+// pi-output-data-toolkit: a range that completes the file's coverage gets a notice; sampled and paged output is not a line range.
+expectMark(
+	read("completes", cleanup.filePath, `${cleanupLines.slice(4).join("\n")}\n\n[You’ve now seen 100% of this file’s contents (95B). Paging is reset and will start fresh on next invocation.]`, { offset: 5 }),
+	"clean",
+	"A read that ends with the toolkit's completion notice must compare only its lines",
+);
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+for (const [kind, text] of [
+	["sampled", `[Output truncated intelligently: showing only 1.0KB worth of sampled excerpts across the full 9.0KB output because file contents exceeded the 1.0KB output size limit.]\n\n<lines 1-2>\n---\nname: cleanup\n</lines 1-2>\n[Truncated lines 3-9]`],
+	["paged", `<lines 5-6>\n# Cleanup\n\n</lines 5-6>`],
+	["already shown", "[Lines 1-9 have all been shown already.]"],
+]) {
+	expectMark(read(kind, cleanup.filePath, text, { page: true }), "unverifiable", `A toolkit ${kind} read is not one line range, so it must get no asterisk (a known gap)`);
+}
+setCleanup(cleanupFile);
+
+// The latest surviving copy wins.
+const staleRead = read("stale", cleanup.filePath, cleanupFile.replace("Reclaim", "Free"));
+const freshRead = read("fresh", cleanup.filePath, cleanupFile);
+expectMark([...staleRead, ...freshRead], "clean", "A stale copy followed by a fresh read must be clean: the latest copy wins");
+expectMark([...freshRead, ...staleRead], "changed", "A fresh copy followed by a stale one must be marked: the latest copy wins");
+expectMark([...cleanupBlock, ...staleRead], "changed", "A stale read after a fresh /skill block must be marked: the latest copy wins across kinds");
+expectMark([...staleRead, ...cleanupBlock], "clean", "A fresh /skill block after a stale read must be clean: the latest copy wins across kinds");
+// A context edit that replaces the latest copy leaves the older one, which is what the model has.
+const withLatestRemoved = (older, latest) => [
+	...projectedEntries(older),
+	latest[0] && { sourceEntry: { type: "message", message: latest[0] }, messages: [latest[0]] },
+	{ sourceEntry: { type: "message", message: latest[1] }, messages: [{ ...latest[1], content: [{ type: "text", text: "[Folded by a context edit.]" }] }] },
+];
+deepEqual(marksOf(withLatestRemoved(staleRead, freshRead), [cleanup]), { cleanup: "changed" }, "With the latest copy edited out, the older stale copy must be compared");
+deepEqual(marksOf(withLatestRemoved(freshRead, staleRead), [cleanup]), { cleanup: "clean" }, "With the latest stale copy edited out, the older fresh copy must be compared");
+deepEqual(marksOf(withLatestRemoved([], freshRead), [cleanup]), {}, "With every copy edited out, the skill must have no pill");
+
+// The agent edits a loaded skill: marked until it reads the skill again (Gilad's pick A).
+const agentEdit = [
+	{ role: "assistant", content: [{ type: "toolCall", id: "edit", name: "edit", arguments: { path: cleanup.filePath, edits: [{ oldText: "Reclaim", newText: "Free" }] } }], stopReason: "toolUse", timestamp: 510, usage: usage(1_000) },
+	{ role: "toolResult", toolCallId: "edit", toolName: "edit", content: [{ type: "text", text: "Successfully replaced 1 block(s)." }], isError: false, timestamp: 511 },
+];
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+expectMark([...freshRead, ...agentEdit], "changed", "The agent's own edit of a loaded skill must mark it");
+expectMark([...freshRead, ...agentEdit, ...read("reread", cleanup.filePath, cleanupFile.replace("Reclaim", "Free"))], "clean", "Reading the edited skill again must clear the mark");
+setCleanup(cleanupFile);
+
+// A deleted or renamed file.
+rmSync(cleanup.filePath);
+expectMark(cleanupBlock, "changed", "A /skill block whose file was deleted or renamed must keep its pill and be marked");
+expectMark(freshRead, "changed", "A read whose file was deleted must be marked");
+setCleanup(cleanupFile);
+deepEqual(marksOf(projectedEntries(freshRead), [{ name: "cleanup", filePath: join(skillRoot, "renamed/SKILL.md") }]), {}, "A read of a path no registered skill has must have no pill, as before");
+
+// A symlinked skill directory: the agent reads the link path Pi lists, and the check reads through it.
+symlinkSync(join(skillRoot, "cleanup"), join(skillRoot, "linked"));
+const linked = { name: "cleanup", filePath: join(skillRoot, "linked/SKILL.md") };
+const linkedRead = read("linked", linked.filePath, cleanupFile);
+expectMark(linkedRead, "clean", "A read through a symlinked skill directory must be clean", linked);
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+expectMark(linkedRead, "changed", "A change to a symlinked skill's target must mark it", linked);
+setCleanup(cleanupFile);
+
+// A nested read inside a codemode script, matched by the text this extension recorded.
+const nestedResult = {
+	role: "toolResult", toolCallId: "script", toolName: "codemode", isError: false, timestamp: 520,
+	content: [{ type: "text", text: `Script output:\n${cleanupFile}` }],
+	nestedCalls: { calls: [{ id: "script/1", name: "read", arguments: { path: cleanup.filePath } }] },
+};
+const nestedTexts = new Map([["script/1", cleanupFile]]);
+deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { cleanup: "clean" }, "A nested read that matches its file must be clean");
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { cleanup: "changed" }, "A nested read whose file changed must be marked");
+setCleanup(cleanupFile);
+
+// The widget: the asterisk, its colour, its place in the ladder, and when the files are compared.
+const oneAtomDarkConservative = { mdCode: "86;182;194", dim: "74;80;90" };
+const ansiTheme = {
+	...theme,
+	fg: (token, text) => `\x1b[38;2;${oneAtomDarkConservative[token] ?? "1;1;1"}m${text}\x1b[39m`,
+	getFgAnsi: (token) => `\x1b[38;2;${oneAtomDarkConservative[token] ?? "1;1;1"}m`,
+};
+const ansiWidget = widgetFactory(tui, ansiTheme);
+const plainRows = (columns) => ansiWidget.render(columns).slice(1).map(stripVTControlCharacters);
+const rowNames = ["theory-of-mind", "cleanup", "tdd", "herdr"];
+const rowFiles = Object.fromEntries(rowNames.filter((name) => name !== "cleanup").map((name) => [name, writeSkill(`${name}/SKILL.md`, `---\nname: ${name}\n---\nUse ${name}.\n`)]));
+effectiveMessages = [
+	...rowNames.map((name) => name === "cleanup" ? piBlock(name, cleanup.filePath, cleanupBody) : piBlock(name, rowFiles[name], `Use ${name}.`)),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 600, usage: usage(100_000) },
+];
+currentTokens = 118_000;
+tui.terminal.rows = 40;
+await sessionTree({ type: "session_tree" }, extensionContext);
+deepEqual(plainRows(80), [" theory-of-mind -18k · cleanup -18k · tdd -18k · herdr -18k"], "Clean skills must show no asterisk");
+
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+// Redraws must not compare files: if any of these redraws did, the changed file would already show its asterisk.
+for (let redraw = 0; redraw < 50; redraw += 1) ansiWidget.render(80);
+deepEqual(plainRows(80), [" theory-of-mind -18k · cleanup -18k · tdd -18k · herdr -18k"], "A file change must not reach the row on a plain redraw");
+mock.timers.tick(60_000);
+deepEqual(plainRows(80), [" theory-of-mind -18k · cleanup* -18k · tdd -18k · herdr -18k"], "The minute tick must mark a skill whose file changed while idle");
+const quietSkillHue = "\x1b[38;2;81;143;154m*\x1b[39m";
+deepEqual(
+	ansiWidget.render(80).at(-1).includes(`\x1b[38;2;86;182;194mcleanup\x1b[39m${quietSkillHue}`),
+	true,
+	"The asterisk must follow the name in the skill hue quieted toward dim, rgb(81,143,154) in one-atom-dark-conservative",
+);
+
+// The asterisk is part of the name, so it survives every ladder step until its skill hides behind +N.
+const ladderNames = ["theory-of-mind", "cleanup", "cautious-refactor", "ai-to-delegated", "tdd", "herdr"];
+const ladderFiles = Object.fromEntries(ladderNames.filter((name) => name !== "cleanup").map((name) => [name, writeSkill(`${name}/SKILL.md`, `Use ${name}.\n`)]));
+await turnEnd({ type: "turn_end" }, extensionContext);
+setCleanup(cleanupFile);
+effectiveMessages = [
+	...ladderNames.map((name) => name === "cleanup" ? piBlock(name, cleanup.filePath, cleanupBody) : piBlock(name, ladderFiles[name], `Use ${name}.`)),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 610, usage: usage(100_000) },
+];
+await turnEnd({ type: "turn_end" }, extensionContext);
+assert(!ansiWidget.render(80).at(-1).includes("*"), "A turn_end after the file was restored must clear the asterisk");
+writeFileSync(ladderFiles["cautious-refactor"], "Use it differently.\n");
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+await turnEnd({ type: "turn_end" }, extensionContext);
+for (const { columns, rows, step, expected } of [
+	{ columns: 80, rows: 40, step: "the fullest layout", expected: [" theory-of-mind -18k · cleanup* -18k · cautious-refactor* -18k", " ai-to-delegated -18k · tdd -18k · herdr -18k"] },
+	{ columns: 60, rows: 22, step: "no token ages", expected: [" theory-of-mind · cleanup* · cautious-refactor*", " ai-to-delegated · tdd · herdr"] },
+	{ columns: 46, rows: 22, step: "no separators", expected: [" theory-of-mind cleanup* cautious-refactor*", " ai-to-delegated tdd herdr"] },
+	{ columns: 40, rows: 22, step: "middle truncation", expected: [" theory…f-mind cleanup* cautio…factor*", " ai-to-…egated tdd herdr"] },
+	{ columns: 40, rows: 21, step: "a phone's one row, with +N", expected: [" theo…mind cleanup* caut…ctor* +3"] },
+	{ columns: 32, rows: 21, step: "the changed cautious-refactor hidden behind +N", expected: [" theo…mind cleanup* +4"] },
+]) {
+	tui.terminal.rows = rows;
+	deepEqual(plainRows(columns), expected, `At ${columns}x${rows} (${step}), the asterisk must stay on its name until its skill hides`);
+}
+
+// A file the footer cannot use never crashes Pi, on a session event or on the minute tick: its skill is marked.
+const unusable = {
+	"bad-yaml": () => writeSkill("bad-yaml/SKILL.md", "---\nname: bad-yaml\ndescription: Use when: closing out\n---\nUse it.\n"),
+	"a-directory": () => { const filePath = join(skillRoot, "a-directory/SKILL.md"); mkdirSync(filePath, { recursive: true }); return filePath; },
+	"a-loop": () => { const filePath = join(skillRoot, "a-loop/SKILL.md"); mkdirSync(dirname(filePath), { recursive: true }); symlinkSync(filePath, filePath); return filePath; },
+	"no-access": () => { const filePath = writeSkill("no-access/SKILL.md", "Use it.\n"); chmodSync(filePath, 0o000); return filePath; },
+};
+const unusablePaths = Object.fromEntries(Object.entries(unusable).map(([name, make]) => [name, join(skillRoot, `${name}/SKILL.md`)]));
+for (const name of Object.keys(unusable)) writeSkill(`${name}/SKILL.md`, name === "bad-yaml" ? "---\nname: bad-yaml\ndescription: Fine.\n---\nUse it.\n" : "Use it.\n");
+effectiveMessages = [
+	...Object.keys(unusable).map((name) => piBlock(name, unusablePaths[name], "Use it.")),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 620, usage: usage(100_000) },
+];
+tui.terminal.rows = 40;
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" bad-yaml -18k · a-directory -18k · a-loop -18k · no-access -18k"], "The usable files must start clean");
+for (const [name, make] of Object.entries(unusable)) {
+	rmSync(unusablePaths[name], { recursive: true, force: true });
+	make();
+}
+assert(fileText(unusablePaths["no-access"]) === null, "The no-access fixture must be unreadable: run the tests as a non-root user");
+mock.timers.tick(60_000);
+deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "The minute tick must survive and mark invalid YAML, a directory, a symlink loop and an unreadable file");
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "A session event must survive and mark the same files");
+chmodSync(unusablePaths["no-access"], 0o644);
 
 console.log("custom-footer skill tracking regression ok");
