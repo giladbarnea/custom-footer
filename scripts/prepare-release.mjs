@@ -19,5 +19,7 @@ if (publishedVersion === version) {
   const existingTag = execFileSync("git", ["tag", "--list", `v${version}`], { encoding: "utf8" }).trim();
   if (!existingTag) execFileSync("git", ["tag", "-a", `v${version}`, "-m", `Release ${version}`]);
 }
-execFileSync("git", ["push", "origin", "HEAD:main", "--follow-tags"], { stdio: "inherit" });
+const [tagCommit, releaseCommit] = execFileSync("git", ["rev-parse", `refs/tags/v${version}^{commit}`, "HEAD"], { encoding: "utf8" }).trim().split("\n");
+if (tagCommit !== releaseCommit) throw new Error(`Tag v${version} does not point to the release commit.`);
+execFileSync("git", ["push", "--atomic", "origin", "HEAD:main", `refs/tags/v${version}`], { stdio: "inherit" });
 appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
