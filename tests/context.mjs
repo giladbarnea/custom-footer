@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -56,7 +56,7 @@ async function fixture({ persisted = false } = {}) {
 		assert.deepEqual(resourceLoader.getExtensions().errors, []);
 		({ session } = await createAgentSession({
 			cwd: directory, agentDir: directory, model: faux.getModel(), thinkingLevel: "off",
-			resourceLoader, settingsManager, sessionManager: manager, tools: ["read", "codemode"],
+			resourceLoader, settingsManager, sessionManager: manager, tools: ["read", "edit", "write", "codemode"],
 		}));
 		await session.bindExtensions({
 			uiContext: {
@@ -220,6 +220,7 @@ test("a codemode script that prints a complete skill read loads that skill", asy
 		setup.faux.setResponses([fauxAssistantMessage("Later.")]);
 		await setup.session.prompt("Continue after the file changed.");
 		assert.match(setup.render(), /skill-alpha/, "Changing the file on disk must not unload the text the model already received");
+		assert.match(setup.render(), /skill-alpha\* -\d/, "A codemode read whose file changed must get the asterisk");
 	} finally {
 		await setup.dispose();
 	}
@@ -260,7 +261,7 @@ test("a codemode read truncated by the read tool counts like the same direct rea
 		const forwarded = result.message.content.map((block) => block.text).join("\n");
 		assert.match(forwarded, /Showing lines 1-2000 of 2105/);
 		assert.doesNotMatch(forwarded, /truncated output/, "Codemode itself must forward the whole read result");
-		assert.match(setup.render(), /skill-alpha/, "A fully forwarded truncated read must count, as the direct read does");
+		assert.match(setup.render(), /skill-alpha -\d/, "A fully forwarded truncated read must count, as the direct read does, and match its file's first 2000 lines");
 	} finally {
 		await setup.dispose();
 	}
@@ -380,6 +381,63 @@ test("a native context edit replacing a successful read removes only that skill 
 		assert.match(setup.render(), /skill-alpha/, "Restoring the original result must restore its skill");
 		await setup.edit(result.id, [...result.message.content, { type: "text", text: "An added note." }]);
 		assert.match(setup.render(), /skill-alpha/, "An edit that retains the entire read verbatim must keep its skill");
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("in real Pi, a skill whose file changed gets the asterisk until the agent reads it again, after its own edit or write too", async () => {
+	const setup = await fixture();
+	try {
+		const [alpha, beta] = setup.skills;
+		await setup.load();
+		assert.doesNotMatch(setup.render(), /\*/, "Skills read by Pi's real read tool must start clean");
+		const reread = async (skill) => {
+			setup.faux.setResponses([fauxAssistantMessage(fauxToolCall("read", { path: skill.filePath })), fauxAssistantMessage("Read again.")]);
+			await setup.session.prompt(`Read ${skill.name} again.`);
+		};
+
+		setup.faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("edit", { path: alpha.filePath, edits: [{ oldText: "Follow the complete", newText: "Follow every part of the" }] })),
+			fauxAssistantMessage("Edited."),
+		]);
+		await setup.session.prompt("Edit skill-alpha.");
+		assert.match(await readFile(alpha.filePath, "utf8"), /Follow every part of the skill-alpha/, "Pi's edit tool must have changed the file");
+		assert.match(setup.render(), /skill-alpha\* -\d/, "The agent's own edit of a loaded skill must mark it");
+		assert.match(setup.render(), /skill-beta -\d/, "An untouched skill must stay clean");
+		await reread(alpha);
+		assert.match(setup.render(), /skill-alpha -\d/, "Reading the edited skill again must clear the asterisk");
+
+		setup.faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("write", { path: beta.filePath, content: "---\nname: skill-beta\ndescription: Fixture skill.\n---\nRewritten whole.\n" })),
+			fauxAssistantMessage("Written."),
+		]);
+		await setup.session.prompt("Rewrite skill-beta.");
+		assert.match(setup.render(), /skill-beta\* -\d/, "A full write of a loaded skill must mark it too: no special case");
+		await reread(beta);
+		assert.doesNotMatch(setup.render(), /\*/, "Reading the written skill again must clear the asterisk");
+		assert.deepEqual(setup.errors, []);
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("in real Pi, a /skill expansion is clean, a body change on disk marks it, and a frontmatter-only change does not", async () => {
+	const setup = await fixture();
+	try {
+		const [alpha] = setup.skills;
+		const original = await readFile(alpha.filePath, "utf8");
+		setup.faux.setResponses([fauxAssistantMessage("Loaded expansion.")]);
+		await setup.session.prompt("/skill:skill-alpha");
+		assert.match(setup.render(), /skill-alpha -\d/, "Pi's own /skill block must match the body Pi builds from the file");
+		await writeFile(alpha.filePath, original.replace("description: Fixture skill.", "description: Changed description."));
+		setup.faux.setResponses([fauxAssistantMessage("Later.")]);
+		await setup.session.prompt("Continue.");
+		assert.match(setup.render(), /skill-alpha -\d/, "A frontmatter-only change must leave a /skill block clean");
+		await writeFile(alpha.filePath, original.replace("Follow the complete", "Follow some of the"));
+		setup.faux.setResponses([fauxAssistantMessage("Later again.")]);
+		await setup.session.prompt("Continue again.");
+		assert.match(setup.render(), /skill-alpha\* -\d/, "A body change on disk must mark a /skill block");
 	} finally {
 		await setup.dispose();
 	}

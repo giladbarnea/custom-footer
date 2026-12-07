@@ -1,4 +1,8 @@
-import type { ProjectedSessionEntry, SessionEntry, ToolExecutionEndEvent, ToolExecutionStartEvent } from "@earendil-works/pi-coding-agent";
+import {
+	parseSkillBlock, stripFrontmatter,
+	type ProjectedSessionEntry, type SessionEntry, type ToolExecutionEndEvent, type ToolExecutionStartEvent,
+} from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -7,10 +11,25 @@ export type SkillLocation = {
 	name: string;
 };
 
+/**
+ * A skill's latest copy in the window, kept as a hash of its text. A block is a
+ * `/skill` expansion. A read holds file lines from `startLine` (zero-based), and
+ * a null `lineCount` means it ran to the end of the file.
+ */
+export type SkillCopy =
+	| { kind: "block"; filePath: string; hash: string }
+	| { kind: "read"; filePath: string; startLine: number; lineCount: number | null; hash: string };
+
 export type LoadedSkill = {
+	/** Null when the latest copy cannot be compared with the file: a sampled or paged read, or a block not in Pi's format. */
+	copy: SkillCopy | null;
 	loadedAtTokens: number | null;
 	name: string;
 };
+
+type SkillCopyText =
+	| { kind: "block"; filePath: string; text: string }
+	| { kind: "read"; filePath: string; startLine: number; lineCount: number | null; text: string };
 
 /** A successful nested skill read's returned text, kept as a custom session entry because Pi does not persist nested results. */
 export type NestedSkillRead = {
@@ -24,6 +43,14 @@ type UnknownRecord = Record<string, unknown>;
 
 const MAX_SKILL_NAME_LENGTH = 64;
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// Pi's `/skill` block starts its body with this line.
+const BLOCK_PREAMBLE = /^References are relative to [^\n]*\n\n/;
+// Pi's read, and pi-output-data-toolkit's, end a range that stops before the end of the file with this notice.
+const RANGE_NOTICE = /\n\n\[(?:Showing lines \d+-\d+ of \d+(?: \([^)]*\))?|\d+ more lines in file)\. Use offset=\d+ to continue\.\]$/;
+// pi-output-data-toolkit appends this when a read completes the file's coverage.
+const COMPLETION_NOTICE = /\n\n\[You’ve now seen 100% of this file’s contents [^\]]*\]$/;
+// pi-output-data-toolkit's sampled and paged reads, which are not one contiguous line range.
+const NONCONTIGUOUS_READ = /^(?:\[Output truncated intelligently: |<lines \d+-\d+>\n|\[Lines \d+-\d+ have all been shown already\.\])/;
 
 function isRecord(value: unknown): value is UnknownRecord {
 	return typeof value === "object" && value !== null;
@@ -46,12 +73,54 @@ function isValidSkillName(name: string): boolean {
 	return name.length <= MAX_SKILL_NAME_LENGTH && SKILL_NAME_PATTERN.test(name);
 }
 
-function expandedSkillNames(content: unknown, originalContent: unknown): string[] {
+function hashText(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function hashedCopy({ text, ...location }: SkillCopyText): SkillCopy {
+	return { ...location, hash: hashText(text) };
+}
+
+function blockCopy(block: string): SkillCopyText | null {
+	const parsed = parseSkillBlock(block);
+	return parsed && { kind: "block", filePath: parsed.location, text: parsed.content.replace(BLOCK_PREAMBLE, "") };
+}
+
+function readCopy(filePath: string, offset: unknown, delivered: string): SkillCopyText | null {
+	if (NONCONTIGUOUS_READ.test(delivered)) return null;
+	const untilNotice = delivered.replace(COMPLETION_NOTICE, "");
+	const text = untilNotice.replace(RANGE_NOTICE, "");
+	return {
+		kind: "read",
+		filePath,
+		startLine: typeof offset === "number" ? Math.max(0, offset - 1) : 0,
+		lineCount: text === untilNotice ? null : text.split("\n").length,
+		text,
+	};
+}
+
+function comparableDiskText(copy: SkillCopy, diskText: string): string {
+	if (copy.kind === "block") return stripFrontmatter(diskText).trim();
+	const end = copy.lineCount === null ? undefined : copy.startLine + copy.lineCount;
+	return diskText.split("\n").slice(copy.startLine, end).join("\n");
+}
+
+/**
+ * Whether a skill's copy in the window still matches its file's text now. A missing file never matches.
+ *
+ * @example
+ * const copy = { kind: "read", filePath: "/s/SKILL.md", startLine: 1, lineCount: 1, hash: createHash("sha256").update("b").digest("hex") } as const;
+ * [isCopyCurrent(copy, "a\nb\nc"), isCopyCurrent(copy, "a\nB\nc"), isCopyCurrent(copy, null)] // [true, false, false]
+ */
+export function isCopyCurrent(copy: SkillCopy, diskText: string | null): boolean {
+	return diskText !== null && hashText(comparableDiskText(copy, diskText)) === copy.hash;
+}
+
+function expandedSkillBlocks(content: unknown, originalContent: unknown): Array<{ name: string; copy: SkillCopyText | null }> {
 	const text = textFromContent(content);
 	return [...textFromContent(originalContent).matchAll(/<skill name="([^"]+)" location="[^"]+">[\s\S]*?<\/skill>/g)]
-		.filter((match) => text.includes(match[0]))
-		.map((match) => match[1]!)
-		.filter(isValidSkillName);
+		.filter((match) => text.includes(match[0]) && isValidSkillName(match[1]!))
+		.map((match) => ({ name: match[1]!, copy: blockCopy(match[0]) }));
 }
 
 function readPaths(toolCall: UnknownRecord): string[] {
@@ -103,18 +172,20 @@ export function nestedSkillReadTexts(branch: readonly SessionEntry[]): Map<strin
 }
 
 /** Skills whose nested read text, captured when the read succeeded, survives verbatim in the projected parent result. */
-function deliveredNestedSkillNames(
+function deliveredNestedSkillReads(
 	message: UnknownRecord,
 	skills: readonly SkillLocation[],
 	cwd: string,
 	nestedReadTexts: ReadonlyMap<string, string>,
-): string[] {
+): Array<{ name: string; copy: SkillCopyText | null }> {
 	if (!isRecord(message.nestedCalls) || !Array.isArray(message.nestedCalls.calls)) return [];
 	const deliveredText = textFromContent(message.content);
 	return message.nestedCalls.calls.filter(isRecord).flatMap((call) => {
 		const readText = typeof call.id === "string" ? nestedReadTexts.get(call.id) : undefined;
 		if (readText === undefined || !deliveredText.includes(readText)) return [];
-		return readPaths(call).flatMap((path) => skillNamesForReadPath(path, skills, cwd));
+		const offset = isRecord(call.arguments) ? call.arguments.offset : undefined;
+		return readPaths(call).flatMap((path) => skillNamesForReadPath(path, skills, cwd)
+			.map((name) => ({ name, copy: readCopy(resolvePath(cwd, path), offset, readText) })));
 	});
 }
 
@@ -136,7 +207,8 @@ function latestCompactionTimestamp(history: readonly unknown[]): number | null {
 }
 
 /**
- * Return skills whose loaded text survives verbatim in Pi's projection, with their first valid post-load prompt size.
+ * Return skills whose loaded text survives verbatim in Pi's projection, with their first valid post-load prompt size
+ * and their latest surviving copy.
  *
  * @example
  * getLoadedSkills([], [], "/workspace", new Map()) // []
@@ -153,27 +225,32 @@ export function getLoadedSkills(
 	})));
 	const compactionTimestamp = latestCompactionTimestamp(history.map(({ message }) => message));
 	const loadedSkills = new Map<string, number | null>();
+	const latestCopies = new Map<string, SkillCopyText | null>();
 	const pendingBaselines = new Set<string>();
-	const skillNamesByToolCall = new Map<string, string[]>();
+	const readsByToolCall = new Map<string, { skillNames: string[]; filePath: string; offset: unknown }>();
 
-	const markLoaded = (skillName: string) => {
-		loadedSkills.set(skillName, null);
-		pendingBaselines.add(skillName);
+	const markLoaded = ({ name, copy }: { name: string; copy: SkillCopyText | null }) => {
+		loadedSkills.set(name, null);
+		latestCopies.set(name, copy);
+		pendingBaselines.add(name);
 	};
 
 	for (const { message, originalContent } of history) {
 		if (!isRecord(message)) continue;
 
 		if (message.role === "user") {
-			for (const skillName of expandedSkillNames(message.content, originalContent)) markLoaded(skillName);
+			for (const block of expandedSkillBlocks(message.content, originalContent)) markLoaded(block);
 			continue;
 		}
 
 		if (message.role === "toolResult") {
-			for (const skillName of deliveredNestedSkillNames(message, skills, cwd, nestedReadTexts)) markLoaded(skillName);
+			for (const nestedRead of deliveredNestedSkillReads(message, skills, cwd, nestedReadTexts)) markLoaded(nestedRead);
 			if (message.isError !== false || typeof message.toolCallId !== "string") continue;
-			if (!textFromContent(message.content).includes(textFromContent(originalContent))) continue;
-			for (const skillName of skillNamesByToolCall.get(message.toolCallId) ?? []) markLoaded(skillName);
+			const deliveredText = textFromContent(originalContent);
+			if (!textFromContent(message.content).includes(deliveredText)) continue;
+			const read = readsByToolCall.get(message.toolCallId);
+			if (!read) continue;
+			for (const name of read.skillNames) markLoaded({ name, copy: readCopy(read.filePath, read.offset, deliveredText) });
 			continue;
 		}
 
@@ -186,10 +263,16 @@ export function getLoadedSkills(
 
 		for (const toolCall of message.content.filter(isRecord)) {
 			if (toolCall.type !== "toolCall" || typeof toolCall.id !== "string") continue;
-			const skillNames = readPaths(toolCall).flatMap((path) => skillNamesForReadPath(path, skills, cwd));
-			if (skillNames.length > 0) skillNamesByToolCall.set(toolCall.id, [...new Set(skillNames)]);
+			for (const path of readPaths(toolCall)) {
+				const skillNames = skillNamesForReadPath(path, skills, cwd);
+				const offset = isRecord(toolCall.arguments) ? toolCall.arguments.offset : undefined;
+				if (skillNames.length > 0) readsByToolCall.set(toolCall.id, { skillNames: [...new Set(skillNames)], filePath: resolvePath(cwd, path), offset });
+			}
 		}
 	}
 
-	return [...loadedSkills].map(([name, loadedAtTokens]) => ({ name, loadedAtTokens }));
+	return [...loadedSkills].map(([name, loadedAtTokens]) => {
+		const copy = latestCopies.get(name)!;
+		return { name, loadedAtTokens, copy: copy && hashedCopy(copy) };
+	});
 }

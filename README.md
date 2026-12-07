@@ -70,6 +70,7 @@ A row above the editor lists every skill still in context alongside its **token 
 
 - **Every load path:** tracks `/skill`, direct `read`, and nested `read` inside codemode scripts.
 - **Truthful across edits:** compaction, forks, and native context edits drop skills removed verbatim and restore them if brought back.
+- **Changed on disk:** `cleanup*` marks a skill whose file no longer matches its latest copy in context, including after the agent edits it, until it is read again. Checked on session events and once a minute, never per redraw.
 - **Height-aware:** 1 row at 21 terminal rows, 2 at 22–29, 3 at 30–37; sheds ages → separators → middle-truncation (`caut…ctor`) → `+N`.
 
 ---

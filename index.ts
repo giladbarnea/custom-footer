@@ -16,11 +16,18 @@
  * Knowing which skills are loaded matters more than any detail about them, so
  * hiding a skill is the last resort. The Claude Code status line in
  * ~/.claude/statusline.sh uses the same order.
+ * A name ends in a quiet asterisk (`cleanup*`) when the skill's latest copy in
+ * the context no longer matches its file, including after the agent edits it,
+ * until the skill is read again. The asterisk is part of the name, so it stays
+ * through every step above until its skill hides behind "+N". Files are
+ * compared on session events and on the minute tick, never on a redraw.
  *
  * Known gaps reviewed September 30, 2026, against Pi 0.99.0:
  * - Costs omit codemode and nested-model usage recorded on tool results.
  * - Loaded skills omit successful reads recorded in tool-result nestedCalls
  *   that ran without this extension, which records their returned text.
+ * - A skill whose latest copy is a pi-output-data-toolkit sampled or paged
+ *   read never gets the asterisk: that copy is not one contiguous line range.
  * - The header omits the routed physical model and thinking level.
  * - After compaction, unknown usage falls back to the selected model's window
  *   or 200k, ignoring the known physical window from getContextUsage().
@@ -43,8 +50,8 @@ import { SettingsManager, type ExtensionAPI, type ExtensionContext, type Session
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import {
-	getLoadedSkills, isNestedSkillRead, NESTED_SKILL_READ_ENTRY, nestedReadText, nestedSkillReadTexts,
-	type NestedSkillRead, type SkillLocation,
+	getLoadedSkills, isCopyCurrent, isNestedSkillRead, NESTED_SKILL_READ_ENTRY, nestedReadText, nestedSkillReadTexts,
+	type NestedSkillRead, type SkillCopy, type SkillLocation,
 } from "./skill-tracker.ts";
 
 // ── Layout constants ────────────────────────────────────────────────────────
@@ -384,6 +391,15 @@ function getDisplaySession(ctx: any, cwd: string, pi: ExtensionAPI): DisplaySess
 		name: customName && trimSessionPrefix(customName, cwd),
 		id: ctx.sessionManager?.getSessionId?.() || null,
 	};
+}
+
+/** A skill file's text now, or null when it is gone or unreadable. */
+function readSkillFile(filePath: string): string | null {
+	try {
+		return readFileSync(filePath, "utf8");
+	} catch {
+		return null;
+	}
 }
 
 function getSkillLocations(pi: ExtensionAPI): SkillLocation[] {
@@ -900,14 +916,15 @@ interface FooterSnapshot {
 
 export default function (pi: ExtensionAPI) {
 	const loadedAt = Date.now();
-	// Redraws the footer once a minute, so the cache's time left stays live without session events.
+	// Redraws the footer once a minute, so the cache's time left stays live without session events,
+	// and a skill file changed on disk gets its asterisk while the session is idle.
 	let minuteTimer: ReturnType<typeof setInterval> | undefined;
 	let currentCtx: any = null;
 	let tuiRef: any = null;
 	let gitBranch: string | null = null;
 	let gitDirty = false;
 	let thinkingLevel = "off";
-	let loadedSkills: Array<{ name: string; tokenAge: number | null }> = [];
+	let loadedSkills: Array<{ name: string; tokenAge: number | null; copy: SkillCopy | null; changed: boolean }> = [];
 	const runningNestedSkillReads = new Set<string>();
 	let skillsDirty = true;
 	let skillContextChangeId: string | undefined;
@@ -921,13 +938,21 @@ export default function (pi: ExtensionAPI) {
 			getSkillLocations(pi),
 			ctx.cwd,
 			nestedSkillReadTexts(branch),
-		).map(({ name, loadedAtTokens }) => ({
+		).map(({ name, loadedAtTokens, copy }) => ({
 			name,
 			tokenAge:
 				currentContextTokens !== null && loadedAtTokens !== null && currentContextTokens >= loadedAtTokens
 					? currentContextTokens - loadedAtTokens
 					: null,
+			copy,
+			changed: false,
 		}));
+		compareSkillFiles();
+	}
+
+	/** Mark each loaded skill whose file no longer matches its latest copy in the context. */
+	function compareSkillFiles(): void {
+		for (const skill of loadedSkills) skill.changed = skill.copy !== null && !isCopyCurrent(skill.copy, readSkillFile(skill.copy.filePath));
 	}
 
 	function getSnapshot(): FooterSnapshot {
@@ -977,8 +1002,9 @@ export default function (pi: ExtensionAPI) {
 		};
 		// No background here: the cwd pill is the one filled element in the whole
 		// footer, and a second pill style would leave neither of them the anchor.
-		const skillParts = (layout: SkillLayout) => loadedSkills.map(({ name, tokenAge }) => {
-			const nameText = paint.token(SKILL_TOKEN, middleTruncate(name, layout.maxNameLength));
+		const skillParts = (layout: SkillLayout) => loadedSkills.map(({ name, tokenAge, changed }) => {
+			const changedMark = changed ? paint.quiet(SKILL_TOKEN, "*") : "";
+			const nameText = `${paint.token(SKILL_TOKEN, middleTruncate(name, layout.maxNameLength))}${changedMark}`;
 			const ageText = layout.ages && tokenAge !== null ? theme.fg("dim", ` -${formatTokens(tokenAge)}`) : "";
 			return `${nameText}${ageText}`;
 		});
@@ -1140,7 +1166,10 @@ export default function (pi: ExtensionAPI) {
 		skillsDirty = true;
 		thinkingLevel = pi.getThinkingLevel() ?? "off";
 		clearInterval(minuteTimer);
-		minuteTimer = setInterval(requestRender, MINUTE_MS);
+		minuteTimer = setInterval(() => {
+			compareSkillFiles();
+			requestRender();
+		}, MINUTE_MS);
 		minuteTimer.unref();
 		await refreshGit();
 
