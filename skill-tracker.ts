@@ -3,6 +3,7 @@ import {
 	type ProjectedSessionEntry, type SessionEntry, type ToolExecutionEndEvent, type ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -59,6 +60,16 @@ function isRecord(value: unknown): value is UnknownRecord {
 function resolvePath(cwd: string, rawPath: string): string {
 	const path = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
 	return path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(cwd, path);
+}
+
+/** The path with symlinks followed, or just resolved when it cannot be followed, such as a deleted file. */
+function realPath(cwd: string, rawPath: string): string {
+	const path = resolvePath(cwd, rawPath);
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
 }
 
 function textFromContent(content: unknown): string {
@@ -142,9 +153,20 @@ function readPaths(toolCall: UnknownRecord): string[] {
 	return [];
 }
 
-function skillNamesForReadPath(rawPath: string, skills: readonly SkillLocation[], cwd: string): string[] {
-	const path = resolvePath(cwd, rawPath);
-	return skills.flatMap((skill) => path === resolvePath(cwd, skill.filePath) ? [skill.name] : []);
+/** Skill names by their file's real path, so a read through a symlink or its target both match. */
+type SkillsByRealPath = ReadonlyMap<string, readonly string[]>;
+
+function skillsByRealPath(skills: readonly SkillLocation[], cwd: string): SkillsByRealPath {
+	const byPath = new Map<string, string[]>();
+	for (const skill of skills) {
+		const path = realPath(cwd, skill.filePath);
+		byPath.set(path, [...(byPath.get(path) ?? []), skill.name]);
+	}
+	return byPath;
+}
+
+function skillNamesForReadPath(rawPath: string, skills: SkillsByRealPath, cwd: string): readonly string[] {
+	return skills.get(realPath(cwd, rawPath)) ?? [];
 }
 
 /**
@@ -154,8 +176,11 @@ function skillNamesForReadPath(rawPath: string, skills: readonly SkillLocation[]
  * isNestedSkillRead({ type: "tool_execution_start", toolCallId: "c/1", toolName: "read", args: { path: "/s/SKILL.md" }, parentToolCallId: "c" }, [{ name: "s", filePath: "/s/SKILL.md" }], "/") // true
  */
 export function isNestedSkillRead(event: ToolExecutionStartEvent, skills: readonly SkillLocation[], cwd: string): boolean {
-	return event.parentToolCallId !== undefined && readPaths({ name: event.toolName, arguments: event.args })
-		.some((path) => skillNamesForReadPath(path, skills, cwd).length > 0);
+	if (event.parentToolCallId === undefined) return false;
+	const paths = readPaths({ name: event.toolName, arguments: event.args });
+	if (paths.length === 0) return false;
+	const skillPaths = skillsByRealPath(skills, cwd);
+	return paths.some((path) => skillNamesForReadPath(path, skillPaths, cwd).length > 0);
 }
 
 /**
@@ -185,7 +210,7 @@ export function nestedSkillReadTexts(branch: readonly SessionEntry[]): Map<strin
 /** Skills whose nested read text, captured when the read succeeded, survives verbatim in the projected parent result. */
 function deliveredNestedSkillReads(
 	message: UnknownRecord,
-	skills: readonly SkillLocation[],
+	skills: SkillsByRealPath,
 	cwd: string,
 	nestedReadTexts: ReadonlyMap<string, string>,
 ): Array<{ name: string; copy: SkillCopyText | null }> {
@@ -235,6 +260,7 @@ export function getLoadedSkills(
 		originalContent: sourceEntry.type === "message" && "content" in sourceEntry.message ? sourceEntry.message.content : undefined,
 	})));
 	const compactionTimestamp = latestCompactionTimestamp(history.map(({ message }) => message));
+	const skillPaths = skillsByRealPath(skills, cwd);
 	const loadedSkills = new Map<string, number | null>();
 	const latestCopies = new Map<string, SkillCopyText | null>();
 	const pendingBaselines = new Set<string>();
@@ -255,7 +281,7 @@ export function getLoadedSkills(
 		}
 
 		if (message.role === "toolResult") {
-			for (const nestedRead of deliveredNestedSkillReads(message, skills, cwd, nestedReadTexts)) markLoaded(nestedRead);
+			for (const nestedRead of deliveredNestedSkillReads(message, skillPaths, cwd, nestedReadTexts)) markLoaded(nestedRead);
 			if (message.isError !== false || typeof message.toolCallId !== "string") continue;
 			const deliveredText = textFromContent(originalContent);
 			if (!textFromContent(message.content).includes(deliveredText)) continue;
@@ -275,7 +301,7 @@ export function getLoadedSkills(
 		for (const toolCall of message.content.filter(isRecord)) {
 			if (toolCall.type !== "toolCall" || typeof toolCall.id !== "string") continue;
 			for (const path of readPaths(toolCall)) {
-				const skillNames = skillNamesForReadPath(path, skills, cwd);
+				const skillNames = skillNamesForReadPath(path, skillPaths, cwd);
 				const offset = isRecord(toolCall.arguments) ? toolCall.arguments.offset : undefined;
 				if (skillNames.length > 0) readsByToolCall.set(toolCall.id, { skillNames: [...new Set(skillNames)], filePath: resolvePath(cwd, path), offset });
 			}

@@ -9,7 +9,7 @@ import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { getLoadedSkills: getProjectedLoadedSkills, isCopyCurrent } = await jiti.import("../skill-tracker.ts");
+const { getLoadedSkills: getProjectedLoadedSkills, isCopyCurrent, isNestedSkillRead } = await jiti.import("../skill-tracker.ts");
 const projectedEntries = (messages) => messages.map((message) => ({ sourceEntry: { type: "message", message }, messages: [message] }));
 const getLoadedSkills = (messages, skills, cwd) => getProjectedLoadedSkills(projectedEntries(messages), skills, cwd, new Map())
 	.map(({ name, loadedAtTokens }) => ({ name, loadedAtTokens }));
@@ -671,6 +671,14 @@ setCleanup(cleanupFile.replace("Reclaim", "Free"));
 expectMark(linkedRead, "changed", "A change to a symlinked skill's target must mark it", linked);
 setCleanup(cleanupFile);
 
+// The same symlinked directory, read through the other side: Pi lists the link, the agent reads the target, or the reverse.
+const targetRead = read("target", cleanup.filePath, cleanupFile);
+expectMark(targetRead, "clean", "A read through the symlink's target must match the skill Pi lists at the link", linked);
+expectMark(linkedRead, "clean", "A read through the link must match the skill registered at its target");
+setCleanup(cleanupFile.replace("Reclaim", "Free"));
+expectMark(targetRead, "changed", "A change must mark a skill read through its symlink's target", linked);
+setCleanup(cleanupFile);
+
 // A nested read inside a codemode script, matched by the text this extension recorded.
 const nestedResult = {
 	role: "toolResult", toolCallId: "script", toolName: "codemode", isError: false, timestamp: 520,
@@ -682,6 +690,13 @@ deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { c
 setCleanup(cleanupFile.replace("Reclaim", "Free"));
 deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { cleanup: "changed" }, "A nested read whose file changed must be marked");
 setCleanup(cleanupFile);
+deepEqual(marksOf(projectedEntries([nestedResult]), [linked], nestedTexts), { cleanup: "clean" }, "A nested read through the symlink's target must match the skill Pi lists at the link");
+const nestedStart = (path) => ({ type: "tool_execution_start", toolCallId: "script/1", toolName: "read", args: { path }, parentToolCallId: "script" });
+deepEqual(
+	[isNestedSkillRead(nestedStart(cleanup.filePath), [linked], cwd), isNestedSkillRead(nestedStart(linked.filePath), [cleanup], cwd)],
+	[true, true],
+	"A nested read must be recorded through either side of a symlinked skill directory",
+);
 
 // The widget: the asterisk, its colour, its place in the ladder, and when the files are compared.
 const oneAtomDarkConservative = { mdCode: "86;182;194", dim: "74;80;90" };
@@ -768,5 +783,54 @@ deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k 
 await turnEnd({ type: "turn_end" }, extensionContext);
 deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "A session event must survive and mark the same files");
 chmodSync(unusablePaths["no-access"], 0o644);
+
+// Gilad's setup: Pi lists `…/agent/skills/<name>/SKILL.md`, a symlinked directory into `…/.agents/skills/<name>`.
+const agentsSkills = join(skillRoot, ".agents/skills");
+const piSkills = join(skillRoot, "agent/skills");
+mkdirSync(piSkills, { recursive: true });
+const agentsFile = (name) => join(agentsSkills, name, "SKILL.md");
+const piFile = (name) => join(piSkills, name, "SKILL.md");
+for (const name of ["create-project", "plain"]) writeSkill(`.agents/skills/${name}/SKILL.md`, `Use ${name}.\n`);
+symlinkSync(join(agentsSkills, "create-project"), join(piSkills, "create-project"));
+skills.splice(0, skills.length,
+	{ name: "create-project", filePath: piFile("create-project") },
+	{ name: "plain", filePath: agentsFile("plain") },
+);
+effectiveMessages = [
+	...read("via-target", agentsFile("create-project"), "Use create-project.\n"),
+	...read("plain", agentsFile("plain"), "Use plain.\n"),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 630, usage: usage(100_000) },
+];
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "A skill read through its symlink's target must show its pill, beside a plain one");
+
+// Matching runs on refresh only: repointing the link changes its real path, which no redraw may notice.
+writeSkill(".agents/skills/elsewhere/SKILL.md", "Use create-project.\n");
+rmSync(join(piSkills, "create-project"));
+symlinkSync(join(agentsSkills, "elsewhere"), join(piSkills, "create-project"));
+for (let redraw = 0; redraw < 50; redraw += 1) ansiWidget.render(80);
+deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "A plain redraw must not follow symlinks again");
+mock.timers.tick(60_000);
+deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "The minute tick must not follow symlinks again");
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" plain -18k"], "turn_end must match against the link's new real path");
+rmSync(join(piSkills, "create-project"));
+symlinkSync(join(agentsSkills, "create-project"), join(piSkills, "create-project"));
+await turnEnd({ type: "turn_end" }, extensionContext);
+
+// A skill deleted between turns: realpath cannot follow a missing file, and the footer neither crashes nor drops the mark.
+effectiveMessages = [
+	...read("via-link", piFile("create-project"), "Use create-project.\n"),
+	...read("plain", agentsFile("plain"), "Use plain.\n"),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 640, usage: usage(100_000) },
+];
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "The skills must start clean");
+rmSync(join(agentsSkills, "create-project"), { recursive: true });
+rmSync(join(agentsSkills, "plain"), { recursive: true });
+mock.timers.tick(60_000);
+deepEqual(plainRows(80), [" create-project* -117k · plain* -18k"], "The minute tick must mark deleted skills, behind a dangling link or not");
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" create-project* -117k · plain* -18k"], "turn_end must keep deleted skills' pills and mark them");
 
 console.log("custom-footer skill tracking regression ok");
