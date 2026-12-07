@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { deepEqual } from "node:assert/strict";
-import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock } from "node:test";
@@ -566,6 +566,10 @@ setCleanup(cleanupFile.replace("Reclaim", "Free"));
 expectMark(cleanupBlock, "changed", "A /skill block whose file body changed must be marked");
 setCleanup(cleanupFile.replace("Close out work.", "Close out all work."));
 expectMark(cleanupBlock, "clean", "A frontmatter-only change must leave a /skill block clean: the block never held the frontmatter");
+const invalidFrontmatter = cleanupFile.replace("description: Close out work.", "description: Use when: closing out");
+setCleanup(invalidFrontmatter);
+expectMark(cleanupBlock, "changed", "A /skill block whose file Pi can no longer parse must be marked, not throw");
+expectMark(read("invalid-yaml", cleanup.filePath, invalidFrontmatter), "clean", "A read never parses frontmatter, so invalid YAML that matches its copy stays clean");
 setCleanup(cleanupFile);
 
 // A complete read holds the whole file, frontmatter included.
@@ -737,5 +741,32 @@ for (const { columns, rows, step, expected } of [
 	tui.terminal.rows = rows;
 	deepEqual(plainRows(columns), expected, `At ${columns}x${rows} (${step}), the asterisk must stay on its name until its skill hides`);
 }
+
+// A file the footer cannot use never crashes Pi, on a session event or on the minute tick: its skill is marked.
+const unusable = {
+	"bad-yaml": () => writeSkill("bad-yaml/SKILL.md", "---\nname: bad-yaml\ndescription: Use when: closing out\n---\nUse it.\n"),
+	"a-directory": () => { const filePath = join(skillRoot, "a-directory/SKILL.md"); mkdirSync(filePath, { recursive: true }); return filePath; },
+	"a-loop": () => { const filePath = join(skillRoot, "a-loop/SKILL.md"); mkdirSync(dirname(filePath), { recursive: true }); symlinkSync(filePath, filePath); return filePath; },
+	"no-access": () => { const filePath = writeSkill("no-access/SKILL.md", "Use it.\n"); chmodSync(filePath, 0o000); return filePath; },
+};
+const unusablePaths = Object.fromEntries(Object.entries(unusable).map(([name, make]) => [name, join(skillRoot, `${name}/SKILL.md`)]));
+for (const name of Object.keys(unusable)) writeSkill(`${name}/SKILL.md`, name === "bad-yaml" ? "---\nname: bad-yaml\ndescription: Fine.\n---\nUse it.\n" : "Use it.\n");
+effectiveMessages = [
+	...Object.keys(unusable).map((name) => piBlock(name, unusablePaths[name], "Use it.")),
+	{ role: "assistant", content: [], stopReason: "stop", timestamp: 620, usage: usage(100_000) },
+];
+tui.terminal.rows = 40;
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" bad-yaml -18k · a-directory -18k · a-loop -18k · no-access -18k"], "The usable files must start clean");
+for (const [name, make] of Object.entries(unusable)) {
+	rmSync(unusablePaths[name], { recursive: true, force: true });
+	make();
+}
+assert(fileText(unusablePaths["no-access"]) === null, "The no-access fixture must be unreadable: run the tests as a non-root user");
+mock.timers.tick(60_000);
+deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "The minute tick must survive and mark invalid YAML, a directory, a symlink loop and an unreadable file");
+await turnEnd({ type: "turn_end" }, extensionContext);
+deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "A session event must survive and mark the same files");
+chmodSync(unusablePaths["no-access"], 0o644);
 
 console.log("custom-footer skill tracking regression ok");

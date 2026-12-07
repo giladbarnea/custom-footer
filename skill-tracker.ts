@@ -99,21 +99,32 @@ function readCopy(filePath: string, offset: unknown, delivered: string): SkillCo
 	};
 }
 
-function comparableDiskText(copy: SkillCopy, diskText: string): string {
-	if (copy.kind === "block") return stripFrontmatter(diskText).trim();
+/** The block body Pi would build from the file now, or null when Pi cannot parse its frontmatter. */
+function blockBody(diskText: string): string | null {
+	try {
+		return stripFrontmatter(diskText).trim();
+	} catch {
+		return null;
+	}
+}
+
+function comparableDiskText(copy: SkillCopy, diskText: string): string | null {
+	if (copy.kind === "block") return blockBody(diskText);
 	const end = copy.lineCount === null ? undefined : copy.startLine + copy.lineCount;
 	return diskText.split("\n").slice(copy.startLine, end).join("\n");
 }
 
 /**
- * Whether a skill's copy in the window still matches its file's text now. A missing file never matches.
+ * Whether a skill's copy in the window still matches its file's text now. A missing file never matches,
+ * nor does a block's file whose frontmatter Pi can no longer parse.
  *
  * @example
  * const copy = { kind: "read", filePath: "/s/SKILL.md", startLine: 1, lineCount: 1, hash: createHash("sha256").update("b").digest("hex") } as const;
  * [isCopyCurrent(copy, "a\nb\nc"), isCopyCurrent(copy, "a\nB\nc"), isCopyCurrent(copy, null)] // [true, false, false]
  */
 export function isCopyCurrent(copy: SkillCopy, diskText: string | null): boolean {
-	return diskText !== null && hashText(comparableDiskText(copy, diskText)) === copy.hash;
+	const comparable = diskText === null ? null : comparableDiskText(copy, diskText);
+	return comparable !== null && hashText(comparable) === copy.hash;
 }
 
 function expandedSkillBlocks(content: unknown, originalContent: unknown): Array<{ name: string; copy: SkillCopyText | null }> {
