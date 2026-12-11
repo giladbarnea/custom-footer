@@ -154,6 +154,28 @@ show("keep warm touch", {
 	branch: [...armed, keepWarm(start + 40 * minute, { kind: "warm", provider: model.provider, model: model.id, usage: usage(warmFrom, 1_000) }), keepWarm(start + 40.5 * minute, { kind: "stop" })],
 });
 equal(expiry(), "warm for 4m", "Every keep-cache-warm warm, even one that wrote, must restart the lifetime");
+// pi-keep-cache-warm writes `resume` when it restarts warming toward the open window, after a wake or after a restart, `--session` or `/reload`.
+// Its deadline is re-capped at break-even, so it can be earlier than the window, and the countdown follows the deadline.
+const sessionId = context.sessionManager.getSessionId();
+const window = new Date(start + 60 * minute).toISOString();
+const cappedDeadline = new Date(start + 40 * minute).toISOString();
+const modelKey = `${model.provider}/${model.id}`;
+const beforeRestart = [
+	turn(start - 30 * minute, 100_000),
+	keepWarm(start - 30 * minute, { kind: "arm", deadline: window, window, model: modelKey, session: sessionId, prefixTokens: 100_000 }),
+	keepWarm(start - 20 * minute, { kind: "stop", reason: "session shutdown", warms: 2, cost: 0 }),
+];
+show("resumed", {
+	settings: { cacheWarming: "streaming" }, tools: keepWarmTool, now: start + minute,
+	branch: [...beforeRestart, turn(start, 100_000), keepWarm(start, { kind: "resume", deadline: cappedDeadline, window, model: modelKey, session: sessionId, prefixTokens: 100_000 })],
+});
+equal(expiry(), "warm for 39m", "A resume entry must show its re-capped deadline, not the window");
+// A fork copies the parent's entries, written before the fork's runtime loaded the footer: the parent's window is not the fork's.
+show("fork of a resumed window", {
+	settings: { cacheWarming: "streaming" }, tools: keepWarmTool, now: start + minute,
+	branch: [...beforeRestart, turn(start - 15 * minute, 100_000), keepWarm(start - 15 * minute, { kind: "resume", deadline: window, window, model: modelKey, session: sessionId, prefixTokens: 100_000 }), turn(start, 100_000)],
+});
+equal(expiry(), "warm for 4m", "A fork must not show the window its parent resumed");
 
 // A compaction starts over: nothing cached for the next request yet.
 show("compacted", { settings: { cacheWarming: "streaming" }, branch: [turn(start, warmFrom), { type: "compaction" }], now: start + minute });

@@ -732,7 +732,9 @@ function formatRemaining(milliseconds: number): string {
 // that extension runs in this Pi process. Pi's warming policy comes from pi-ai.
 // Without idle warming, the time is last touch plus lifetime.
 
-type KeepCacheWarmData = { kind: "arm"; deadline: string } | { kind: "warm"; provider: string; model: string } | { kind: "stop" };
+// A `resume` restarts warming toward the open window, after a wake or after a restart, `--session` or `/reload`, with its re-capped deadline.
+// A fork's copied entries predate its load, so they never count.
+type KeepCacheWarmData = { kind: "arm" | "resume"; deadline: string } | { kind: "warm"; provider: string; model: string } | { kind: "stop" };
 type CacheExpiryInputs = {
 	model: Model<Api>;
 	/** Pi's effective `cacheWarming` mode. */
@@ -765,7 +767,7 @@ function cacheExpiresAt(branch: readonly SessionEntry[], { model, warmingMode, k
 			lastTouch = Date.parse(entry.timestamp);
 		} else if (entry.type === "custom" && entry.customType === KEEP_CACHE_WARM_ENTRY && keepCacheWarmSince !== null && Date.parse(entry.timestamp) >= keepCacheWarmSince) {
 			const data = entry.data as KeepCacheWarmData;
-			if (data.kind === "arm") keepWarmDeadline = Date.parse(data.deadline);
+			if (data.kind === "arm" || data.kind === "resume") keepWarmDeadline = Date.parse(data.deadline);
 			if (data.kind === "stop") keepWarmDeadline = undefined;
 			if (data.kind === "warm" && isCurrentModel(data.provider, data.model)) lastTouch = Date.parse(entry.timestamp);
 		}
