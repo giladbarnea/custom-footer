@@ -732,7 +732,8 @@ function formatRemaining(milliseconds: number): string {
 // that extension runs in this Pi process. Pi's warming policy comes from pi-ai.
 // Without idle warming, the time is last touch plus lifetime.
 
-// A `resume` is the window a restart, `--session` or `/reload` restored. A fork's copied entries predate its load, so they never count.
+// A `resume` restarts warming toward the open window, after a wake or after a restart, `--session` or `/reload`, with its re-capped deadline.
+// A fork's copied entries predate its load, so they never count.
 type KeepCacheWarmData = { kind: "arm" | "resume"; deadline: string } | { kind: "warm"; provider: string; model: string } | { kind: "stop" };
 type CacheExpiryInputs = {
 	model: Model<Api>;
