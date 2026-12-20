@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createJiti } from "jiti";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -464,6 +464,38 @@ test("in real Pi, a skill whose file changed gets the asterisk until the agent r
 		assert.match(setup.render(), /skill-beta\* -\d/, "A full write of a loaded skill must mark it too: no special case");
 		await reread(beta);
 		assert.doesNotMatch(setup.render(), /\*/, "Reading the written skill again must clear the asterisk");
+		assert.deepEqual(setup.errors, []);
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("in real Pi, a changed file under a loaded skill's folder marks the skill while the window holds its copy, and gives no pill alone", async () => {
+	const setup = await fixture();
+	try {
+		const [alpha] = setup.skills;
+		const reference = join(alpha.baseDir, "references", "x.md");
+		await mkdir(dirname(reference));
+		await writeFile(reference, "Reference text.\n");
+		const read = async (path) => {
+			setup.faux.setResponses([fauxAssistantMessage(fauxToolCall("read", { path })), fauxAssistantMessage("Read.")]);
+			await setup.session.prompt("Read the file.");
+			return setup.manager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "toolResult");
+		};
+
+		const referenceRead = await read(reference);
+		assert.doesNotMatch(setup.render(), /skill-alpha/, "A skill file other than SKILL.md must not show a pill");
+		await read(alpha.filePath);
+		assert.match(setup.render(), /skill-alpha -\d/, "Unchanged skill files must leave the pill clean");
+
+		await writeFile(reference, "Changed reference text.\n");
+		setup.faux.setResponses([fauxAssistantMessage("Later.")]);
+		await setup.session.prompt("Continue after the reference changed.");
+		assert.match(setup.render(), /skill-alpha\* -\d/, "A changed reference file whose copy the window holds must mark its skill");
+
+		await setup.edit(referenceRead.id, "The reference read was folded.");
+		assert.match(setup.render(), /skill-alpha/, "Folding a reference read must keep the pill, which SKILL.md decides");
+		assert.doesNotMatch(setup.render(), /skill-alpha\*/, "A changed reference file whose copy left the window must not mark its skill");
 		assert.deepEqual(setup.errors, []);
 	} finally {
 		await setup.dispose();

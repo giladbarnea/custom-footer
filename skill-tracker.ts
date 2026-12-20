@@ -22,8 +22,11 @@ export type SkillCopy =
 	| { kind: "read"; filePath: string; startLine: number; lineCount: number | null; hash: string };
 
 export type LoadedSkill = {
-	/** Null when the latest copy cannot be compared with the file: a sampled or paged read, or a block not in Pi's format. */
-	copy: SkillCopy | null;
+	/**
+	 * The latest copy in the window of each of the skill's files: SKILL.md and every file under its folder.
+	 * A file whose latest copy cannot be compared, such as a sampled or paged read, or a block not in Pi's format, has none.
+	 */
+	copies: SkillCopy[];
 	loadedAtTokens: number | null;
 	name: string;
 };
@@ -144,11 +147,11 @@ export function isCopyCurrent(copy: SkillCopy, diskText: string | null): boolean
 	return comparable !== null && hashText(comparable) === copy.hash;
 }
 
-function expandedSkillBlocks(content: unknown, originalContent: unknown): Array<{ name: string; copy: SkillCopyText | null }> {
+function expandedSkillBlocks(content: unknown, originalContent: unknown): Array<{ name: string; location: string; copy: SkillCopyText | null }> {
 	const text = textFromContent(content);
-	return [...textFromContent(originalContent).matchAll(/<skill name="([^"]+)" location="[^"]+">[\s\S]*?<\/skill>/g)]
+	return [...textFromContent(originalContent).matchAll(/<skill name="([^"]+)" location="([^"]+)">[\s\S]*?<\/skill>/g)]
 		.filter((match) => text.includes(match[0]) && isValidSkillName(match[1]!))
-		.map((match) => ({ name: match[1]!, copy: blockCopy(match[0]) }));
+		.map((match) => ({ name: match[1]!, location: match[2]!, copy: blockCopy(match[0]) }));
 }
 
 function readPaths(toolCall: UnknownRecord): string[] {
@@ -159,40 +162,49 @@ function readPaths(toolCall: UnknownRecord): string[] {
 	return [];
 }
 
-/** Skill names by their file's real path, so a read through a symlink or its target both match. */
-type SkillsByRealPath = ReadonlyMap<string, readonly string[]>;
+/** Where registered skills' files are, so a path through a symlink or its target both match. */
+type SkillIndex = {
+	/** Skill names by their SKILL.md's real path: only this file decides whether a skill has a pill. */
+	pills: ReadonlyMap<string, readonly string[]>;
+	/** Skill names by folder, ending in a separator: as listed, with symlinks followed, and the SKILL.md's real folder. */
+	folders: ReadonlyMap<string, ReadonlySet<string>>;
+};
 
-function skillsByRealPath(skills: readonly SkillLocation[], cwd: string): SkillsByRealPath {
-	const byPath = new Map<string, string[]>();
+function skillIndex(skills: readonly SkillLocation[], cwd: string): SkillIndex {
+	const pills = new Map<string, string[]>();
+	const folders = new Map<string, Set<string>>();
 	for (const skill of skills) {
 		const path = realPath(cwd, skill.filePath);
-		byPath.set(path, [...(byPath.get(path) ?? []), skill.name]);
+		pills.set(path, [...(pills.get(path) ?? []), skill.name]);
+		const listedFolder = dirname(resolvePath(cwd, skill.filePath));
+		for (const folder of [listedFolder, realPath(cwd, listedFolder), dirname(path)].map((folder) => folder + sep)) {
+			folders.set(folder, (folders.get(folder) ?? new Set()).add(skill.name));
+		}
 	}
-	return byPath;
+	return { pills, folders };
 }
 
-function skillNamesForReadPath(rawPath: string, skills: SkillsByRealPath, cwd: string): readonly string[] {
-	return skills.get(realPath(cwd, rawPath)) ?? [];
+/** The skills whose folder holds an absolute path. */
+function ownerNames(path: string, index: SkillIndex): string[] {
+	return [...new Set([...index.folders].flatMap(([folder, names]) => path.startsWith(folder) ? [...names] : []))];
+}
+
+function isSkillFile(rawPath: string, index: SkillIndex, cwd: string): boolean {
+	return ownerNames(realPath(cwd, rawPath), index).length > 0;
 }
 
 /**
- * Whether a starting tool call is a nested skill read, such as one from a codemode script.
+ * Whether a starting tool call is a nested read of a skill file, such as one from a codemode script.
  *
  * @example
- * isNestedSkillRead({ type: "tool_execution_start", toolCallId: "c/1", toolName: "read", args: { path: "/s/SKILL.md" }, parentToolCallId: "c" }, [{ name: "s", filePath: "/s/SKILL.md" }], "/") // true
+ * isNestedSkillRead({ type: "tool_execution_start", toolCallId: "c/1", toolName: "read", args: { path: "/s/references/x.md" }, parentToolCallId: "c" }, [{ name: "s", filePath: "/s/SKILL.md" }], "/") // true
  */
 export function isNestedSkillRead(event: ToolExecutionStartEvent, skills: readonly SkillLocation[], cwd: string): boolean {
 	if (event.parentToolCallId === undefined) return false;
 	const paths = readPaths({ name: event.toolName, arguments: event.args });
 	if (paths.length === 0) return false;
-	const skillPaths = skillsByRealPath(skills, cwd);
-	return paths.some((path) => skillNamesForReadPath(path, skillPaths, cwd).length > 0);
-}
-
-/** The folders skill files live in: each skill's listed folder and its SKILL.md's real folder. */
-function skillFolders(skills: readonly SkillLocation[], cwd: string): string[] {
-	return [...new Set(skills.flatMap((skill) => [dirname(resolvePath(cwd, skill.filePath)), dirname(realPath(cwd, skill.filePath))]))]
-		.map((folder) => folder + sep);
+	const index = skillIndex(skills, cwd);
+	return paths.some((path) => isSkillFile(path, index, cwd));
 }
 
 /**
@@ -204,12 +216,12 @@ function skillFolders(skills: readonly SkillLocation[], cwd: string): string[] {
  */
 export function bashSkillFiles(event: ToolExecutionStartEvent, skills: readonly SkillLocation[], cwd: string): string[] {
 	if (event.toolName !== "bash" || typeof event.args?.command !== "string") return [];
-	const folders = skillFolders(skills, cwd);
+	const index = skillIndex(skills, cwd);
 	const paths = event.args.command.split(/[\s;&|<>()`]+/)
 		.map((word: string) => word.replace(/^['"]|['"]$/g, ""))
 		.filter(Boolean)
 		.map((word: string) => resolvePath(cwd, word))
-		.filter((path: string) => folders.some((folder) => path.startsWith(folder)));
+		.filter((path: string) => ownerNames(path, index).length > 0);
 	return [...new Set<string>(paths)];
 }
 
@@ -263,21 +275,19 @@ function isDelivered(text: string, result: string): boolean {
 	return result.includes(text) || result.includes(JSON.stringify(text).slice(1, -1));
 }
 
-/** Skills whose recorded text, from the result's own call or its nested calls, survives in the projected result. */
-function deliveredRecordedSkills(
+/** Recorded skill-file texts, from the result's own call or its nested calls, that survive in the projected result. */
+function deliveredRecordings(
 	message: UnknownRecord,
-	skills: SkillsByRealPath,
-	cwd: string,
 	recordings: ReadonlyMap<string, readonly SkillFileRecording[]>,
-): Array<{ name: string; copy: SkillCopyText | null }> {
+): Array<{ path: string; offset: unknown; text: string }> {
 	const nestedCalls = isRecord(message.nestedCalls) && Array.isArray(message.nestedCalls.calls) ? message.nestedCalls.calls.filter(isRecord) : [];
 	const calls = [{ id: message.toolCallId }, ...nestedCalls];
 	const deliveredText = textFromContent(message.content);
 	return calls.flatMap((call) => (typeof call.id === "string" ? recordings.get(call.id) ?? [] : []).flatMap(({ text, filePath }) => {
 		if (!isDelivered(text, deliveredText)) return [];
-		const offset = filePath === undefined && isRecord(call.arguments) ? call.arguments.offset : undefined;
-		return (filePath === undefined ? readPaths(call) : [filePath]).flatMap((path) => skillNamesForReadPath(path, skills, cwd)
-			.map((name) => ({ name, copy: readCopy(resolvePath(cwd, path), offset, text) })));
+		if (filePath !== undefined) return [{ path: filePath, offset: undefined, text }];
+		const offset = isRecord(call.arguments) ? call.arguments.offset : undefined;
+		return readPaths(call).map((path) => ({ path, offset, text }));
 	}));
 }
 
@@ -299,8 +309,8 @@ function latestCompactionTimestamp(history: readonly unknown[]): number | null {
 }
 
 /**
- * Return skills whose loaded text survives verbatim in Pi's projection, with their first valid post-load prompt size
- * and their latest surviving copy.
+ * Return skills whose SKILL.md text survives in Pi's projection, with their first valid post-load prompt size
+ * and the latest surviving copy of each of their files.
  *
  * @example
  * getLoadedSkills([], [], "/workspace", new Map()) // []
@@ -316,34 +326,41 @@ export function getLoadedSkills(
 		originalContent: sourceEntry.type === "message" && "content" in sourceEntry.message ? sourceEntry.message.content : undefined,
 	})));
 	const compactionTimestamp = latestCompactionTimestamp(history.map(({ message }) => message));
-	const skillPaths = skillsByRealPath(skills, cwd);
+	const index = skillIndex(skills, cwd);
 	const loadedSkills = new Map<string, number | null>();
-	const latestCopies = new Map<string, SkillCopyText | null>();
+	// By the file's real path, so the latest copy wins across symlinks and kinds.
+	const latestCopies = new Map<string, { owners: readonly string[]; copy: SkillCopyText | null }>();
 	const pendingBaselines = new Set<string>();
-	const readsByToolCall = new Map<string, { skillNames: string[]; filePath: string; offset: unknown }>();
+	const readsByToolCall = new Map<string, { path: string; offset: unknown }>();
 
-	const markLoaded = ({ name, copy }: { name: string; copy: SkillCopyText | null }) => {
+	const markLoaded = (name: string) => {
 		loadedSkills.set(name, null);
-		latestCopies.set(name, copy);
 		pendingBaselines.add(name);
+	};
+	const deliverFile = ({ path, offset, text }: { path: string; offset: unknown; text: string }) => {
+		const filePath = realPath(cwd, path);
+		for (const name of index.pills.get(filePath) ?? []) markLoaded(name);
+		latestCopies.set(filePath, { owners: ownerNames(filePath, index), copy: readCopy(resolvePath(cwd, path), offset, text) });
 	};
 
 	for (const { message, originalContent } of history) {
 		if (!isRecord(message)) continue;
 
 		if (message.role === "user") {
-			for (const block of expandedSkillBlocks(message.content, originalContent)) markLoaded(block);
+			for (const { name, location, copy } of expandedSkillBlocks(message.content, originalContent)) {
+				markLoaded(name);
+				latestCopies.set(realPath(cwd, location), { owners: [name], copy });
+			}
 			continue;
 		}
 
 		if (message.role === "toolResult") {
-			for (const recorded of deliveredRecordedSkills(message, skillPaths, cwd, recordings)) markLoaded(recorded);
-			if (message.isError !== false || typeof message.toolCallId !== "string") continue;
+			for (const recorded of deliveredRecordings(message, recordings)) deliverFile(recorded);
+			const read = typeof message.toolCallId === "string" ? readsByToolCall.get(message.toolCallId) : undefined;
+			if (!read || message.isError !== false) continue;
 			const deliveredText = textFromContent(originalContent);
 			if (!textFromContent(message.content).includes(deliveredText)) continue;
-			const read = readsByToolCall.get(message.toolCallId);
-			if (!read) continue;
-			for (const name of read.skillNames) markLoaded({ name, copy: readCopy(read.filePath, read.offset, deliveredText) });
+			deliverFile({ ...read, text: deliveredText });
 			continue;
 		}
 
@@ -357,15 +374,15 @@ export function getLoadedSkills(
 		for (const toolCall of message.content.filter(isRecord)) {
 			if (toolCall.type !== "toolCall" || typeof toolCall.id !== "string") continue;
 			for (const path of readPaths(toolCall)) {
-				const skillNames = skillNamesForReadPath(path, skillPaths, cwd);
 				const offset = isRecord(toolCall.arguments) ? toolCall.arguments.offset : undefined;
-				if (skillNames.length > 0) readsByToolCall.set(toolCall.id, { skillNames: [...new Set(skillNames)], filePath: resolvePath(cwd, path), offset });
+				if (isSkillFile(path, index, cwd)) readsByToolCall.set(toolCall.id, { path, offset });
 			}
 		}
 	}
 
-	return [...loadedSkills].map(([name, loadedAtTokens]) => {
-		const copy = latestCopies.get(name)!;
-		return { name, loadedAtTokens, copy: copy && hashedCopy(copy) };
-	});
+	return [...loadedSkills].map(([name, loadedAtTokens]) => ({
+		name,
+		loadedAtTokens,
+		copies: [...latestCopies.values()].flatMap(({ owners, copy }) => copy && owners.includes(name) ? [hashedCopy(copy)] : []),
+	}));
 }

@@ -68,9 +68,9 @@ See cache health while you can still act on it.
 
 A row above the editor lists every skill still in context alongside its **token age** (`tdd -18k`) — how far context has grown since it loaded.
 
-- **Every load path:** tracks `/skill`, direct `read`, and nested `read` inside codemode scripts.
+- **Every load path:** tracks `/skill`, `read`, and bash commands that print a skill's whole file (`cat`, `sed`, `head`), whether called directly or inside a codemode script, including a script that prints them inside an object. A bash command counts only paths it spells out.
 - **Truthful across edits:** compaction, forks, and native context edits drop skills removed verbatim and restore them if brought back.
-- **Changed on disk:** `cleanup*` marks a skill whose file no longer matches its latest copy in context, including after the agent edits it, until it is read again. Checked on session events and once a minute, never per redraw.
+- **Changed on disk:** `cleanup*` marks a skill when one of its files, its `SKILL.md` or any file under its folder, no longer matches its latest copy in context, including after the agent edits it, until that file is read again. Only `SKILL.md` decides whether the skill is listed. Checked on session events and once a minute, never per redraw.
 - **Height-aware:** 1 row at 21 terminal rows, 2 at 22–29, 3 at 30–37; sheds ages → separators → middle-truncation (`caut…ctor`) → `+N`.
 
 ---

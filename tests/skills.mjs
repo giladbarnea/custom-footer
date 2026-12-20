@@ -546,8 +546,8 @@ const fileText = (filePath) => {
 	}
 };
 function marksOf(entries, locations, recordings = new Map()) {
-	return Object.fromEntries(getProjectedLoadedSkills(entries, locations, cwd, recordings).map(({ name, copy }) => [
-		name, copy === null ? "unverifiable" : isCopyCurrent(copy, fileText(copy.filePath)) ? "clean" : "changed",
+	return Object.fromEntries(getProjectedLoadedSkills(entries, locations, cwd, recordings).map(({ name, copies }) => [
+		name, copies.length === 0 ? "unverifiable" : copies.every((copy) => isCopyCurrent(copy, fileText(copy.filePath))) ? "clean" : "changed",
 	]));
 }
 

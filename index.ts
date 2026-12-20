@@ -16,9 +16,10 @@
  * Knowing which skills are loaded matters more than any detail about them, so
  * hiding a skill is the last resort. The Claude Code status line in
  * ~/.claude/statusline.sh uses the same order.
- * A name ends in a quiet asterisk (`cleanup*`) when the skill's latest copy in
- * the context no longer matches its file, including after the agent edits it,
- * until the skill is read again. The asterisk is part of the name, so it stays
+ * A name ends in a quiet asterisk (`cleanup*`) when the latest copy in the
+ * context of any of the skill's files, its SKILL.md or a file under its folder,
+ * no longer matches that file, including after the agent edits it, until the
+ * file is read again. Only SKILL.md decides whether the skill has a name here. The asterisk is part of the name, so it stays
  * through every step above until its skill hides behind "+N". Files are
  * compared on session events and on the minute tick, never on a redraw.
  *
@@ -26,8 +27,10 @@
  * - Costs omit codemode and nested-model usage recorded on tool results.
  * - Loaded skills omit successful reads recorded in tool-result nestedCalls
  *   that ran without this extension, which records their returned text.
- * - A skill whose latest copy is a pi-output-data-toolkit sampled or paged
- *   read never gets the asterisk: that copy is not one contiguous line range.
+ * - A file whose latest copy is a pi-output-data-toolkit sampled or paged
+ *   read never marks its skill: that copy is not one contiguous line range.
+ * - A bash command counts only paths it spells out: `cd`, variables and globs
+ *   are not followed, and a file edited while the command ran is not counted.
  * - The header omits the routed physical model and thinking level.
  * - After compaction, unknown usage falls back to the selected model's window
  *   or 200k, ignoring the known physical window from getContextUsage().
@@ -926,7 +929,7 @@ export default function (pi: ExtensionAPI) {
 	let gitBranch: string | null = null;
 	let gitDirty = false;
 	let thinkingLevel = "off";
-	let loadedSkills: Array<{ name: string; tokenAge: number | null; copy: SkillCopy | null; changed: boolean }> = [];
+	let loadedSkills: Array<{ name: string; tokenAge: number | null; copies: SkillCopy[]; changed: boolean }> = [];
 	const runningNestedSkillReads = new Set<string>();
 	const runningBashSkillFiles = new Map<string, string[]>();
 	let skillsDirty = true;
@@ -941,21 +944,21 @@ export default function (pi: ExtensionAPI) {
 			getSkillLocations(pi),
 			ctx.cwd,
 			skillFileRecordings(branch),
-		).map(({ name, loadedAtTokens, copy }) => ({
+		).map(({ name, loadedAtTokens, copies }) => ({
 			name,
 			tokenAge:
 				currentContextTokens !== null && loadedAtTokens !== null && currentContextTokens >= loadedAtTokens
 					? currentContextTokens - loadedAtTokens
 					: null,
-			copy,
+			copies,
 			changed: false,
 		}));
 		compareSkillFiles();
 	}
 
-	/** Mark each loaded skill whose file no longer matches its latest copy in the context. */
+	/** Mark each loaded skill with a file that no longer matches its latest copy in the context. */
 	function compareSkillFiles(): void {
-		for (const skill of loadedSkills) skill.changed = skill.copy !== null && !isCopyCurrent(skill.copy, readSkillFile(skill.copy.filePath));
+		for (const skill of loadedSkills) skill.changed = skill.copies.some((copy) => !isCopyCurrent(copy, readSkillFile(copy.filePath)));
 	}
 
 	function getSnapshot(): FooterSnapshot {
