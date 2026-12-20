@@ -545,8 +545,8 @@ const fileText = (filePath) => {
 		return null;
 	}
 };
-function marksOf(entries, locations, nestedReadTexts = new Map()) {
-	return Object.fromEntries(getProjectedLoadedSkills(entries, locations, cwd, nestedReadTexts).map(({ name, copy }) => [
+function marksOf(entries, locations, recordings = new Map()) {
+	return Object.fromEntries(getProjectedLoadedSkills(entries, locations, cwd, recordings).map(({ name, copy }) => [
 		name, copy === null ? "unverifiable" : isCopyCurrent(copy, fileText(copy.filePath)) ? "clean" : "changed",
 	]));
 }
@@ -685,7 +685,7 @@ const nestedResult = {
 	content: [{ type: "text", text: `Script output:\n${cleanupFile}` }],
 	nestedCalls: { calls: [{ id: "script/1", name: "read", arguments: { path: cleanup.filePath } }] },
 };
-const nestedTexts = new Map([["script/1", cleanupFile]]);
+const nestedTexts = new Map([["script/1", [{ toolCallId: "script/1", text: cleanupFile }]]]);
 deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { cleanup: "clean" }, "A nested read that matches its file must be clean");
 setCleanup(cleanupFile.replace("Reclaim", "Free"));
 deepEqual(marksOf(projectedEntries([nestedResult]), [cleanup], nestedTexts), { cleanup: "changed" }, "A nested read whose file changed must be marked");

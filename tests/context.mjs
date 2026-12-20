@@ -56,7 +56,7 @@ async function fixture({ persisted = false } = {}) {
 		assert.deepEqual(resourceLoader.getExtensions().errors, []);
 		({ session } = await createAgentSession({
 			cwd: directory, agentDir: directory, model: faux.getModel(), thinkingLevel: "off",
-			resourceLoader, settingsManager, sessionManager: manager, tools: ["read", "edit", "write", "codemode"],
+			resourceLoader, settingsManager, sessionManager: manager, tools: ["read", "bash", "edit", "write", "codemode"],
 		}));
 		await session.bindExtensions({
 			uiContext: {
@@ -73,7 +73,7 @@ async function fixture({ persisted = false } = {}) {
 	return {
 		get session() { return session; },
 		get manager() { return manager; },
-		faux, skills, render, errors,
+		faux, skills, render, errors, directory,
 		footerAt: (width) => footer.render(width).join("\n"),
 		async reopen() {
 			const sessionFile = manager.getSessionFile();
@@ -112,6 +112,11 @@ async function fixture({ persisted = false } = {}) {
 			await session.prompt("Run the script.");
 			assert.deepEqual(errors, []);
 			return manager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "toolResult");
+		},
+		async runBash(command) {
+			faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command })), fauxAssistantMessage("Output seen.")]);
+			await session.prompt("Run the command.");
+			assert.deepEqual(errors, []);
 		},
 		async load() {
 			for (const { name, filePath } of skills) {
@@ -221,6 +226,49 @@ test("a codemode script that prints a complete skill read loads that skill", asy
 		await setup.session.prompt("Continue after the file changed.");
 		assert.match(setup.render(), /skill-alpha/, "Changing the file on disk must not unload the text the model already received");
 		assert.match(setup.render(), /skill-alpha\* -\d/, "A codemode read whose file changed must get the asterisk");
+	} finally {
+		await setup.dispose();
+	}
+});
+
+// Session 01a1c060 lost every pill after a context trim: its scripts printed reads inside objects, which codemode sends as JSON.
+test("a codemode script that prints a skill read inside an object loads that skill", async () => {
+	const setup = await fixture();
+	try {
+		const [alpha] = setup.skills;
+		const result = await setup.runScript(`text({ path: "skill-alpha/SKILL.md", content: await tools.read({ path: ${JSON.stringify(alpha.filePath)} }) });`);
+		const forwarded = result.message.content.map((block) => block.text).join("\n");
+		assert.match(forwarded, /\\nFollow the complete skill-alpha instructions\.\\n/, "The fixture must deliver the read JSON-escaped, as in the trigger session");
+		assert.match(setup.render(), /skill-alpha -\d/, "A skill whose complete text reached the model JSON-escaped must be listed");
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("a bash command loads each skill whose whole file it printed, and no skill it named without printing it whole", async () => {
+	const setup = await fixture();
+	try {
+		const [alpha, beta] = setup.skills.map(({ filePath }) => JSON.stringify(filePath));
+		for (const command of [`cat ${alpha} | head -2`, `cat -n ${alpha}`, `cat ${alpha} > ${JSON.stringify(join(setup.directory, "copy.md"))}`]) {
+			await setup.runBash(command);
+			assert.doesNotMatch(setup.render(), /skill-alpha/, `A command that did not print the whole file must not load it: ${command}`);
+		}
+		await setup.runBash(`cat ${alpha}; sleep 0`);
+		assert.match(setup.render(), /skill-alpha -\d/, "A compound command that printed the whole file must load it");
+		assert.doesNotMatch(setup.render(), /skill-beta/);
+		await setup.runBash(`echo --- && cat ${alpha} ${beta}`);
+		assert.match(setup.render(), /skill-beta -\d/, "Every file a multi-path cat printed whole must load its skill");
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("a codemode script that prints a bash cat of a skill loads that skill", async () => {
+	const setup = await fixture();
+	try {
+		const command = `cat ${JSON.stringify(setup.skills[0].filePath)}`;
+		await setup.runScript(`text(await tools.bash({ command: ${JSON.stringify(command)} }));`);
+		assert.match(setup.render(), /skill-alpha -\d/, "A skill a nested bash cat printed whole, and the script delivered, must be listed");
 	} finally {
 		await setup.dispose();
 	}

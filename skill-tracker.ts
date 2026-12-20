@@ -5,7 +5,7 @@ import {
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 
 export type SkillLocation = {
 	filePath: string;
@@ -32,13 +32,19 @@ type SkillCopyText =
 	| { kind: "block"; filePath: string; text: string }
 	| { kind: "read"; filePath: string; startLine: number; lineCount: number | null; text: string };
 
-/** A successful nested skill read's returned text, kept as a custom session entry because Pi does not persist nested results. */
-export type NestedSkillRead = {
+/**
+ * A skill file's text that a call printed, kept as a custom session entry: Pi does not persist nested results,
+ * and bash output does not say which file it holds.
+ */
+export type SkillFileRecording = {
 	toolCallId: string;
 	text: string;
+	/** The file the text is. Absent for a nested read, whose own path names it. */
+	filePath?: string;
 };
 
-export const NESTED_SKILL_READ_ENTRY = "custom-footer-nested-skill-read";
+// Named before bash recordings existed; the value stays for sessions that already hold these entries.
+export const SKILL_FILE_RECORDING_ENTRY = "custom-footer-nested-skill-read";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -183,6 +189,44 @@ export function isNestedSkillRead(event: ToolExecutionStartEvent, skills: readon
 	return paths.some((path) => skillNamesForReadPath(path, skillPaths, cwd).length > 0);
 }
 
+/** The folders skill files live in: each skill's listed folder and its SKILL.md's real folder. */
+function skillFolders(skills: readonly SkillLocation[], cwd: string): string[] {
+	return [...new Set(skills.flatMap((skill) => [dirname(resolvePath(cwd, skill.filePath)), dirname(realPath(cwd, skill.filePath))]))]
+		.map((folder) => folder + sep);
+}
+
+/**
+ * The skill files a starting bash call names: each word of its command that resolves under a skill folder.
+ * Paths the shell decides, through `cd`, variables or globs, are not followed.
+ *
+ * @example
+ * bashSkillFiles({ type: "tool_execution_start", toolCallId: "c", toolName: "bash", args: { command: "echo x && cat '/s/SKILL.md' /t.md" } }, [{ name: "s", filePath: "/s/SKILL.md" }], "/") // ["/s/SKILL.md"]
+ */
+export function bashSkillFiles(event: ToolExecutionStartEvent, skills: readonly SkillLocation[], cwd: string): string[] {
+	if (event.toolName !== "bash" || typeof event.args?.command !== "string") return [];
+	const folders = skillFolders(skills, cwd);
+	const paths = event.args.command.split(/[\s;&|<>()`]+/)
+		.map((word: string) => word.replace(/^['"]|['"]$/g, ""))
+		.filter(Boolean)
+		.map((word: string) => resolvePath(cwd, word))
+		.filter((path: string) => folders.some((folder) => path.startsWith(folder)));
+	return [...new Set<string>(paths)];
+}
+
+/**
+ * Recordings of the named skill files whose whole current text an ended bash call printed.
+ *
+ * @example
+ * printedSkillFiles({ type: "tool_execution_end", toolCallId: "c", toolName: "bash", result: { content: [{ type: "text", text: "---\nBody.\n" }] }, isError: false }, ["/s/SKILL.md", "/s/x.md"], (path) => path === "/s/SKILL.md" ? "Body.\n" : "Other.") // [{ toolCallId: "c", filePath: "/s/SKILL.md", text: "Body.\n" }]
+ */
+export function printedSkillFiles(event: ToolExecutionEndEvent, filePaths: readonly string[], readFile: (filePath: string) => string | null): SkillFileRecording[] {
+	const output = textFromContent(event.result?.content);
+	return filePaths.flatMap((filePath) => {
+		const text = readFile(filePath);
+		return text && output.includes(text) ? [{ toolCallId: event.toolCallId, filePath, text }] : [];
+	});
+}
+
 /**
  * The text a successful nested read returned to its caller, to match against the parent result later.
  *
@@ -194,35 +238,47 @@ export function nestedReadText(event: ToolExecutionEndEvent): string | null {
 }
 
 /**
- * Nested read texts recorded on a session branch, by nested tool call id.
+ * Skill-file recordings on a session branch, by the tool call id that printed them.
  *
  * @example
- * nestedSkillReadTexts([]) // Map(0) {}
+ * skillFileRecordings([]) // Map(0) {}
  */
-export function nestedSkillReadTexts(branch: readonly SessionEntry[]): Map<string, string> {
-	return new Map(branch.flatMap((entry) => {
-		if (entry.type !== "custom" || entry.customType !== NESTED_SKILL_READ_ENTRY) return [];
-		const { toolCallId, text } = entry.data as NestedSkillRead;
-		return [[toolCallId, text]];
-	}));
+export function skillFileRecordings(branch: readonly SessionEntry[]): Map<string, SkillFileRecording[]> {
+	const recordings = new Map<string, SkillFileRecording[]>();
+	for (const entry of branch) {
+		if (entry.type !== "custom" || entry.customType !== SKILL_FILE_RECORDING_ENTRY) continue;
+		const recording = entry.data as SkillFileRecording;
+		recordings.set(recording.toolCallId, [...(recordings.get(recording.toolCallId) ?? []), recording]);
+	}
+	return recordings;
 }
 
-/** Skills whose nested read text, captured when the read succeeded, survives verbatim in the projected parent result. */
-function deliveredNestedSkillReads(
+/**
+ * Whether a call's text reached the model inside a result, as written or JSON-escaped, as codemode prints an object.
+ *
+ * @example
+ * [isDelivered("a\nb", 'x{"c":"a\\nb"}'), isDelivered("a\nb", "a")] // [true, false]
+ */
+function isDelivered(text: string, result: string): boolean {
+	return result.includes(text) || result.includes(JSON.stringify(text).slice(1, -1));
+}
+
+/** Skills whose recorded text, from the result's own call or its nested calls, survives in the projected result. */
+function deliveredRecordedSkills(
 	message: UnknownRecord,
 	skills: SkillsByRealPath,
 	cwd: string,
-	nestedReadTexts: ReadonlyMap<string, string>,
+	recordings: ReadonlyMap<string, readonly SkillFileRecording[]>,
 ): Array<{ name: string; copy: SkillCopyText | null }> {
-	if (!isRecord(message.nestedCalls) || !Array.isArray(message.nestedCalls.calls)) return [];
+	const nestedCalls = isRecord(message.nestedCalls) && Array.isArray(message.nestedCalls.calls) ? message.nestedCalls.calls.filter(isRecord) : [];
+	const calls = [{ id: message.toolCallId }, ...nestedCalls];
 	const deliveredText = textFromContent(message.content);
-	return message.nestedCalls.calls.filter(isRecord).flatMap((call) => {
-		const readText = typeof call.id === "string" ? nestedReadTexts.get(call.id) : undefined;
-		if (readText === undefined || !deliveredText.includes(readText)) return [];
-		const offset = isRecord(call.arguments) ? call.arguments.offset : undefined;
-		return readPaths(call).flatMap((path) => skillNamesForReadPath(path, skills, cwd)
-			.map((name) => ({ name, copy: readCopy(resolvePath(cwd, path), offset, readText) })));
-	});
+	return calls.flatMap((call) => (typeof call.id === "string" ? recordings.get(call.id) ?? [] : []).flatMap(({ text, filePath }) => {
+		if (!isDelivered(text, deliveredText)) return [];
+		const offset = filePath === undefined && isRecord(call.arguments) ? call.arguments.offset : undefined;
+		return (filePath === undefined ? readPaths(call) : [filePath]).flatMap((path) => skillNamesForReadPath(path, skills, cwd)
+			.map((name) => ({ name, copy: readCopy(resolvePath(cwd, path), offset, text) })));
+	}));
 }
 
 function assistantPromptTokens(message: UnknownRecord, compactionTimestamp: number | null): number | null {
@@ -253,7 +309,7 @@ export function getLoadedSkills(
 	entries: readonly ProjectedSessionEntry[],
 	skills: readonly SkillLocation[],
 	cwd: string,
-	nestedReadTexts: ReadonlyMap<string, string>,
+	recordings: ReadonlyMap<string, readonly SkillFileRecording[]>,
 ): LoadedSkill[] {
 	const history: Array<{ message: unknown; originalContent: unknown }> = entries.flatMap(({ sourceEntry, messages }) => messages.map((message) => ({
 		message,
@@ -281,7 +337,7 @@ export function getLoadedSkills(
 		}
 
 		if (message.role === "toolResult") {
-			for (const nestedRead of deliveredNestedSkillReads(message, skillPaths, cwd, nestedReadTexts)) markLoaded(nestedRead);
+			for (const recorded of deliveredRecordedSkills(message, skillPaths, cwd, recordings)) markLoaded(recorded);
 			if (message.isError !== false || typeof message.toolCallId !== "string") continue;
 			const deliveredText = textFromContent(originalContent);
 			if (!textFromContent(message.content).includes(deliveredText)) continue;

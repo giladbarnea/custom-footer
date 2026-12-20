@@ -50,8 +50,8 @@ import { SettingsManager, type ExtensionAPI, type ExtensionContext, type Session
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import {
-	getLoadedSkills, isCopyCurrent, isNestedSkillRead, NESTED_SKILL_READ_ENTRY, nestedReadText, nestedSkillReadTexts,
-	type NestedSkillRead, type SkillCopy, type SkillLocation,
+	bashSkillFiles, getLoadedSkills, isCopyCurrent, isNestedSkillRead, nestedReadText, printedSkillFiles,
+	SKILL_FILE_RECORDING_ENTRY, skillFileRecordings, type SkillCopy, type SkillFileRecording, type SkillLocation,
 } from "./skill-tracker.ts";
 
 // ── Layout constants ────────────────────────────────────────────────────────
@@ -928,6 +928,7 @@ export default function (pi: ExtensionAPI) {
 	let thinkingLevel = "off";
 	let loadedSkills: Array<{ name: string; tokenAge: number | null; copy: SkillCopy | null; changed: boolean }> = [];
 	const runningNestedSkillReads = new Set<string>();
+	const runningBashSkillFiles = new Map<string, string[]>();
 	let skillsDirty = true;
 	let skillContextChangeId: string | undefined;
 	let snapshot: FooterSnapshot | undefined;
@@ -939,7 +940,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.sessionManager.buildSessionProjection().entries,
 			getSkillLocations(pi),
 			ctx.cwd,
-			nestedSkillReadTexts(branch),
+			skillFileRecordings(branch),
 		).map(({ name, loadedAtTokens, copy }) => ({
 			name,
 			tokenAge:
@@ -1212,17 +1213,26 @@ export default function (pi: ExtensionAPI) {
 		gitDirty = false;
 		loadedSkills = [];
 		runningNestedSkillReads.clear();
+		runningBashSkillFiles.clear();
 		snapshot = undefined;
 		skillsDirty = true;
 	});
 
 	pi.on("tool_execution_start", async (event, ctx) => {
-		if (isNestedSkillRead(event, getSkillLocations(pi), ctx.cwd)) runningNestedSkillReads.add(event.toolCallId);
+		const skills = getSkillLocations(pi);
+		if (isNestedSkillRead(event, skills, ctx.cwd)) runningNestedSkillReads.add(event.toolCallId);
+		const bashFiles = bashSkillFiles(event, skills, ctx.cwd);
+		if (bashFiles.length > 0) runningBashSkillFiles.set(event.toolCallId, bashFiles);
 	});
 	pi.on("tool_execution_end", async (event) => {
-		if (!runningNestedSkillReads.delete(event.toolCallId)) return;
-		const readText = nestedReadText(event);
-		if (readText !== null) pi.appendEntry<NestedSkillRead>(NESTED_SKILL_READ_ENTRY, { toolCallId: event.toolCallId, text: readText });
+		const bashFiles = runningBashSkillFiles.get(event.toolCallId);
+		runningBashSkillFiles.delete(event.toolCallId);
+		const readText = runningNestedSkillReads.delete(event.toolCallId) ? nestedReadText(event) : null;
+		const recordings: SkillFileRecording[] = [
+			...(bashFiles ? printedSkillFiles(event, bashFiles, readSkillFile) : []),
+			...(readText === null ? [] : [{ toolCallId: event.toolCallId, text: readText }]),
+		];
+		for (const recording of recordings) pi.appendEntry<SkillFileRecording>(SKILL_FILE_RECORDING_ENTRY, recording);
 	});
 
 	pi.on("model_select", async (_event: any, ctx: any) => updateCtx(ctx));
