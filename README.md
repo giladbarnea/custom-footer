@@ -10,7 +10,7 @@
 [![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
 [![npm downloads](https://shieldcn.dev/npm/dm/%40giladbarnea%2Fpi-custom-footer.svg?variant=secondary)](https://www.npmjs.com/package/@giladbarnea/pi-custom-footer)
 [![CI tests](https://shieldcn.dev/github/ci/giladbarnea/custom-footer.svg?workflow=test.yml&branch=main&variant=secondary)](https://github.com/giladbarnea/custom-footer/actions/workflows/test.yml)
-[![Pi 1.7 and 1.8](https://shieldcn.dev/badge/Pi-1.7_%7C_1.8.svg?variant=secondary)](https://github.com/earendil-works/pi)
+[![Pi 1.10 and 1.11](https://shieldcn.dev/badge/Pi-1.10_%7C_1.11.svg?variant=secondary)](https://github.com/earendil-works/pi)
 [![zero dependencies](https://shieldcn.dev/badge/zero_dependencies.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/package.json)
 [![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=secondary)](https://www.typescriptlang.org/)
 [![MIT license](https://shieldcn.dev/github/license/giladbarnea/custom-footer.svg?variant=secondary)](https://github.com/giladbarnea/custom-footer/blob/main/LICENSE)
@@ -31,7 +31,7 @@ A live, theme-native cockpit around [Pi](https://github.com/earendil-works/pi)鈥
 pi install npm:@giladbarnea/pi-custom-footer
 ```
 
-Pi 1.7.x & 1.8.x 路 Node >= 22.19 路 zero runtime dependencies 路 zero config.
+Pi 1.10.x & 1.11.x 路 Node >= 22.19 路 zero runtime dependencies 路 zero config.
 
 ---
 

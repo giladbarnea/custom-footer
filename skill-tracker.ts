@@ -1,5 +1,5 @@
 import {
-	parseSkillBlock, stripFrontmatter,
+	parseSkillBlock, stripFrontmatter, VERSION,
 	type ProjectedSessionEntry, type SessionEntry, type ToolExecutionEndEvent, type ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
@@ -66,8 +66,11 @@ function isRecord(value: unknown): value is UnknownRecord {
 	return typeof value === "object" && value !== null;
 }
 
+// Pi's file tools drop a leading `@` from a path in 1.10 and use the path as written from 1.11.
+const PI_DROPS_AT_PREFIX = VERSION.startsWith("1.10.");
+
 function resolvePath(cwd: string, rawPath: string): string {
-	const path = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+	const path = PI_DROPS_AT_PREFIX && rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
 	return path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : resolve(cwd, path);
 }
 

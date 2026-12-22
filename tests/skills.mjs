@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
@@ -696,6 +697,17 @@ deepEqual(
 	[isNestedSkillRead(nestedStart(cleanup.filePath), [linked], cwd), isNestedSkillRead(nestedStart(linked.filePath), [cleanup], cwd)],
 	[true, true],
 	"A nested read must be recorded through either side of a symlinked skill directory",
+);
+
+// Pi 1.10 reads `@pair/SKILL.md` from pair/, and 1.11 from @pair/. The pill must name the skill whose file Pi's own read opened.
+const pairFolder = join(skillRoot, "at-prefix");
+const pairSkills = [["plain-pair", "pair"], ["at-pair", "@pair"]].map(([name, folder]) => ({ name, filePath: writeSkill(`at-prefix/${folder}/SKILL.md`, name) }));
+const pairResult = await createReadToolDefinition(pairFolder).execute("pair", { path: "@pair/SKILL.md" }, undefined, undefined, {});
+const pairText = pairResult.content[0].text;
+deepEqual(
+	getLoadedSkills(read("pair", "@pair/SKILL.md", pairText), pairSkills, pairFolder).map(({ name }) => name),
+	[pairText],
+	"A read through a path that starts with @ must credit the skill whose file Pi opened",
 );
 
 // The widget: the asterisk, its colour, its place in the ladder, and when the files are compared.
