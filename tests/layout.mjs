@@ -3,6 +3,7 @@ import { deepEqual, ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as gitAnswered } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 
@@ -50,6 +51,11 @@ customFooter({
 	getCommands: () => [],
 });
 await handlers.get("session_start")({ type: "session_start", reason: "startup" }, context);
+/** End a tool round. Pi does not wait for git, so the test does. */
+const endRound = async () => {
+	await handlers.get("turn_end")({ type: "turn_end" }, context);
+	await gitAnswered();
+};
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 const tui = { terminal: { rows: 60 }, requestRender() {} };
 const header = headerFactory(tui, theme);
@@ -342,7 +348,7 @@ deepEqual(
 branchName = "feature/quota-pace";
 context.cwd = "/home/me/custom-footer";
 leafId = "long names";
-await handlers.get("turn_end")({ type: "turn_end" }, context);
+await endRound();
 deepEqual(footerAt(68), [" feature/quota-pace* custom-footer/ ▇75% $3 miss 30k pace ≤ 2.69×"], "With long names, 68 columns must still hold the target rate");
 deepEqual(footerAt(66), [" feature/quota-pace* custom-footer/ ▇75% $3 miss 30k pace ≤ 2.69×"], "With long names, 66 columns, the narrowest that holds it, must still show the target rate");
 deepEqual(footerAt(61), [" feature/quota-pace* custom-footer/ ▇75% $3 miss 30k"], "On a 61-column phone with long names, the target rate must hide rather than add a line");
@@ -350,7 +356,7 @@ deepEqual(footerAt(56), [" feature/quota-pace* custom-footer/ ▇75% $3 miss 30k
 branchName = "main";
 context.cwd = "/workspace";
 leafId = "short names";
-await handlers.get("turn_end")({ type: "turn_end" }, context);
+await endRound();
 
 // A stale reading keeps showing, with its age. The quota tool refreshes every 5
 // minutes while in use; the age shows only after 30 minutes. Ages use the same
@@ -559,7 +565,7 @@ const showSession = async (scenario, entries, usage = { tokens: 160_000, context
 	branch = entries;
 	context.getContextUsage = () => usage;
 	showPace(scenario, opus, { claude: { usages: [pool("CLAUDE", 59, 84.5)] } });
-	await handlers.get("turn_end")({ type: "turn_end" }, context);
+	await endRound();
 };
 branchName = "main";
 context.cwd = "/home/me/wa";

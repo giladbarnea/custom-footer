@@ -28,12 +28,15 @@
     "assets/hero-editor.png",
     "assets/responsive-widths.png",
     "assets/cache-and-pace.png",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node tests/skills.mjs && node tests/cache.mjs && node tests/layout.mjs && node tests/load.mjs && node tests/miss-parity.mjs && node tests/expiry.mjs && node --test tests/context.mjs",
-    "check": "tsc --noEmit"
+    "test": "node tests/skills.mjs && node tests/cache.mjs && node tests/layout.mjs && node tests/git.mjs && node tests/load.mjs && node tests/miss-parity.mjs && node tests/expiry.mjs && node --test tests/context.mjs",
+    "check": "tsc --noEmit",
+    "version": "perl -pi -e 's/^## Unreleased$/## $ENV{npm_new_version}/' CHANGELOG.md && npm run prepublishOnly && git add CHANGELOG.md",
+    "prepublishOnly": "! grep -n '^##[^#]' CHANGELOG.md | grep -vE ':## [0-9]+[.][0-9]+[.][0-9]+$'"
   },
   "engines": {
     "node": ">=22.19.0"
