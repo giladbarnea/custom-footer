@@ -935,6 +935,9 @@ export default function (pi: ExtensionAPI) {
 	let skillsDirty = true;
 	let skillContextChangeId: string | undefined;
 	let snapshot: FooterSnapshot | undefined;
+	// Pi does not wait for git after a tool round, so rounds can ask faster than git answers.
+	let gitRead: Promise<void> = Promise.resolve();
+	let gitReadQueued = false;
 
 	// ── Rendering ────────────────────────────────────────────────────────
 
@@ -1126,20 +1129,29 @@ export default function (pi: ExtensionAPI) {
 
 	// ── Git ───────────────────────────────────────────────────────────────
 
-	async function refreshGit(): Promise<void> {
+	async function readGit(): Promise<void> {
 		try {
-			const branchResult = await pi.exec("git", ["branch", "--show-current"]);
-			gitBranch = branchResult.stdout.trim() || null;
-			if (!gitBranch) {
-				gitDirty = false;
-				return;
-			}
-			const statusResult = await pi.exec("git", ["status", "--porcelain"]);
-			gitDirty = statusResult.stdout.trim().length > 0;
+			const branch = (await pi.exec("git", ["branch", "--show-current"])).stdout.trim() || null;
+			// This runs beside the agent's own git commands, so it must not take the index lock they need.
+			const dirty = branch !== null && (await pi.exec("git", ["--no-optional-locks", "status", "--porcelain"])).stdout.trim().length > 0;
+			gitBranch = branch;
+			gitDirty = dirty;
 		} catch {
 			gitBranch = null;
 			gitDirty = false;
 		}
+	}
+
+	/** Read git and redraw. Reads run one at a time, and requests made during one share a single next one, so the last answer drawn is the newest. */
+	function refreshGit(): Promise<void> {
+		if (gitReadQueued) return gitRead;
+		gitReadQueued = true;
+		gitRead = gitRead.then(async () => {
+			gitReadQueued = false;
+			await readGit();
+			requestRender();
+		});
+		return gitRead;
 	}
 
 	function requestRender(): void {
@@ -1149,13 +1161,6 @@ export default function (pi: ExtensionAPI) {
 	function updateCtx(ctx: any): void {
 		currentCtx = ctx;
 		snapshot = undefined;
-		requestRender();
-	}
-
-	async function refreshCtx(ctx: any): Promise<void> {
-		currentCtx = ctx;
-		snapshot = undefined;
-		await refreshGit();
 		requestRender();
 	}
 
@@ -1183,7 +1188,7 @@ export default function (pi: ExtensionAPI) {
 			tuiRef = tui;
 			const unsub = footerData.onBranchChange(() => {
 				gitBranch = footerData.getGitBranch();
-				void refreshGit().then(requestRender);
+				void refreshGit();
 			});
 			return {
 				dispose: unsub,
@@ -1246,7 +1251,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("message_end", async (_event: any, ctx: any) => updateCtx(ctx));
 	pi.on("turn_end", async (_event: any, ctx: any) => {
 		skillsDirty = true;
-		await refreshCtx(ctx);
+		updateCtx(ctx);
+		void refreshGit();
 	});
 	pi.on("session_compact", async (_event: any, ctx: any) => {
 		skillsDirty = true;

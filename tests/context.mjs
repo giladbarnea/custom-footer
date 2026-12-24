@@ -69,6 +69,11 @@ async function fixture({ persisted = false } = {}) {
 			onError: (error) => errors.push(error),
 		});
 	}
+	// Pi's runtime ends a session this way. The footer's git read can outlive a turn, so the order matters.
+	async function close() {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	}
 	await start();
 	return {
 		get session() { return session; },
@@ -77,12 +82,12 @@ async function fixture({ persisted = false } = {}) {
 		footerAt: (width) => footer.render(width).join("\n"),
 		async reopen() {
 			const sessionFile = manager.getSessionFile();
-			session.dispose();
+			await close();
 			manager = SessionManager.open(sessionFile);
 			await start();
 		},
 		async dispose() {
-			session.dispose();
+			await close();
 			await rm(directory, { recursive: true, force: true });
 		},
 		async compact(keptEntryId) {
