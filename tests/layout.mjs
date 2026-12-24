@@ -18,7 +18,8 @@ let headerFactory;
 let footerFactory;
 const assistant = (input, cacheRead, totalCost) => ({
 	role: "assistant", stopReason: "stop", content: [], timestamp: 100,
-	usage: { input, cacheRead, output: 10_000, cacheWrite: 0, cost: { total: totalCost } },
+	// The footer reads the context size from the last response, so it names the size the made-up Pi names.
+	usage: { input, cacheRead, output: 10_000, cacheWrite: 0, totalTokens: 150_000, cost: { total: totalCost } },
 });
 let branch = [{ type: "message", message: assistant(20_000, 80_000, 1) }, { type: "message", message: assistant(30_000, 70_000, 2) }];
 let leafId = "leaf-1";
@@ -56,7 +57,7 @@ const gitAnswered = () => sleep(20);
 await gitAnswered();
 /** End a tool round. */
 const endRound = async () => {
-	await handlers.get("turn_end")({ type: "turn_end" }, context);
+	await handlers.get("agent_end")({ type: "agent_end" }, context);
 	await gitAnswered();
 };
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
@@ -131,7 +132,7 @@ deepEqual(
 // $3.60/M more than a read: $0.36.
 const minute = 60_000;
 const turn = (timestamp, usage, model = "model-1") => ({ type: "message", message: {
-	role: "assistant", stopReason: "stop", content: [], provider: "anthropic", model, timestamp, usage,
+	role: "assistant", stopReason: "stop", content: [], provider: "anthropic", model, timestamp, usage: { totalTokens: 150_000, ...usage },
 } });
 const cachedTurn = turn(0, {
 	input: 10_000, output: 1_000, cacheRead: 90_000, cacheWrite: 0,
@@ -562,12 +563,14 @@ for (const [scenario, model, quotaCache, glyph, token] of edgeCases) {
 // 84.5 of its 168 hours left (49.70% elapsed): burn 59 / 49.70 = 1.19× over a target of
 // 41 / 50.30 = 0.82×.
 const paidTurn = (timestamp, input, cacheRead, total = 0.099) => turn(timestamp, {
-	input, output: 1_000, cacheRead, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: total, cacheWrite: 0, total },
+	input, output: 1_000, cacheRead, cacheWrite: 0, totalTokens: 160_000, cost: { input: 0, output: 0, cacheRead: total, cacheWrite: 0, total },
 });
+// These sessions run in a 1M window.
+const wideOpus = { ...opus, contextWindow: 1_000_000 };
 const showSession = async (scenario, entries, usage = { tokens: 160_000, contextWindow: 1_000_000, percent: 16 }) => {
 	branch = entries;
 	context.getContextUsage = () => usage;
-	showPace(scenario, opus, { claude: { usages: [pool("CLAUDE", 59, 84.5)] } });
+	showPace(scenario, wideOpus, { claude: { usages: [pool("CLAUDE", 59, 84.5)] } });
 	await endRound();
 };
 branchName = "main";
@@ -633,14 +636,14 @@ deepEqual(footerAt(50), [" main wa/ ▂16% $5 $0.10/turn pace > 0.82×"], "At 50
 deepEqual(footerAt(45), [" main wa/ ▂16% $5 $0.10/turn pace > 0.82×"], "At 45 columns, the approved narrowest form must fit on one line");
 deepEqual(footerAt(31), [" main wa/ ▂16% $5 pace > 0.82×"], "At the narrowest width that holds it, the pace keeps its left-side label");
 deepEqual(footerAt(30), [" main wa/ ▂16% $5"], "The unchanged last rung hides the pace only where it would add a line");
-showPace("pace wording, under budget", opus, { claude: { usages: [pool("CLAUDE", 41, 84.5)] } });
+showPace("pace wording, under budget", wideOpus, { claude: { usages: [pool("CLAUDE", 41, 84.5)] } });
 deepEqual(footerAt(240), ["  main ·  wa/  · context ▂16%  160k / 1.0M tokens · $5.05 sub  $0.10/turn · cache 98.0% session (5.0M reused) · hit 100% · pace ━━━●┊──── 0.82× ≤ target 1.17× · resets in 3d 12h"], "The under-budget wide form must also say 'pace', without new parentheses");
 deepEqual(footerAt(66), [" main wa/ ▂16% $5 $0.10/turn 98.0% session pace ≤ target (1.17×)"], "The under-budget collapsed form must keep the ≤ sign and target parentheses");
 deepEqual(footerAt(61), [" main wa/ ▂16% $5 $0.10/turn pace ≤ target (1.17×)"], "The under-budget form has the same hide order");
 deepEqual(footerAt(45), [" main wa/ ▂16% $5 $0.10/turn pace ≤ 1.17×"], "The under-budget narrowest form must keep 'pace'");
 deepEqual(footerAt(31), [" main wa/ ▂16% $5 pace ≤ 1.17×"], "The under-budget form must also fit at 31 columns");
 for (const [scenario, used, sign, target] of [["over", 59, ">", "0.82×"], ["under", 41, "≤", "1.17×"]]) {
-	showPace(`pace wording colors, ${scenario}`, opus, { claude: { usages: [pool("CLAUDE", used, 84.5)] } });
+	showPace(`pace wording colors, ${scenario}`, wideOpus, { claude: { usages: [pool("CLAUDE", used, 84.5)] } });
 	const wideSign = colorFooter.render(240)[0].match(new RegExp(`\x1b\\[38;2;[0-9;]+m${sign}\x1b\\[39m`))[0];
 	const rendered = colorFooter.render(61)[0];
 	ok(rendered.includes(`${paint("dim", "pace ")}${wideSign} ${paint("dim", "target ")}${paint("dim", "(")}`), `${scenario}: the new label and parentheses must stay dim, and the sign must keep its wide-form color. Got: ${JSON.stringify(rendered)}`);
@@ -660,7 +663,7 @@ ok(wide().includes(" · $0.00 sub  $0.00/turn · "), `Below $10, a cost must sho
 await showSession("whole session cached", [paidTurn(0, 0, 100_000), paidTurn(1, 0, 100_000)]);
 ok(wide().includes(" · cache 100% session (200k reused) · "), `A full session hit rate must show no decimal place. Got: ${wide()}`);
 // A week at 5% used with 8.5 of 168 hours left: target 95 / 5.06 = 18.8×, burn 5 / 94.94 = 0.05×.
-showPace("high target", opus, { claude: { usages: [pool("CLAUDE", 5, 8.5)] } });
+showPace("high target", wideOpus, { claude: { usages: [pool("CLAUDE", 5, 8.5)] } });
 ok(wide().includes(" 0.05× ≤ target 18.8× · "), `From 10×, a rate must show one decimal place. Got: ${wide()}`);
 
 // The last message is a hit when more than 90% of its prompt was read from the cache, and a miss otherwise.

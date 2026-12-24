@@ -105,7 +105,8 @@ const keepWarm = (at, data) => ({ type: "custom", customType: "keep-cache-warm",
 const keepWarmTool = [{ name: "keep_cache_warm" }];
 const show = (scenario, state) => {
 	({ settings = {}, tools = [], branch, now } = state);
-	context.model = state.model ?? model;
+	// The footer divides by the model's window, so it is the made-up Pi's 200k.
+	context.model = { ...(state.model ?? model), contextWindow: 200_000 };
 	leafId = scenario;
 };
 /** The expiry fact in the widest footer, or "none". */

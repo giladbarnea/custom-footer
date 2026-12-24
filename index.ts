@@ -50,7 +50,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs, getPromptCacheTtlMs, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
-import { SettingsManager, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, estimateTokens, getLastAssistantUsage, sessionEntryToContextMessages, SettingsManager, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import {
@@ -909,6 +909,26 @@ function getContextPercent(
 	};
 }
 
+/**
+ * Pi's getContextUsage() reading, taken from the branch's last entries: Pi rebuilds the whole context for each call.
+ * Asks Pi where the entries do not tell: for a virtual model, whose window is the routed model's, and until the first response after a context edit or compaction.
+ */
+function readContextUsage(ctx: ExtensionContext, branch: readonly SessionEntry[]): ReturnType<ExtensionContext["getContextUsage"]> {
+	const contextWindow = ctx.model && ctx.model.api !== "pi-virtual" ? ctx.model.contextWindow : 0;
+	let tokens = 0;
+	for (let index = branch.length - 1; index >= 0 && contextWindow > 0; index -= 1) {
+		const entry = branch[index]!;
+		if (entry.type === "context_edit" || entry.type === "compaction") break;
+		const usage = getLastAssistantUsage([entry]);
+		if (usage) {
+			tokens += calculateContextTokens(usage);
+			return { tokens, contextWindow, percent: (tokens / contextWindow) * 100 };
+		}
+		for (const message of sessionEntryToContextMessages(entry)) tokens += estimateTokens(message);
+	}
+	return ctx.getContextUsage();
+}
+
 function formatModel(model: any): string {
 	const rawName = model?.name || model?.id || "no-model";
 	const words = rawName.split(/\s+/);
@@ -982,7 +1002,7 @@ export default function (pi: ExtensionAPI) {
 		if (snapshot && snapshot.manager === manager && snapshot.sessionId === sessionId && snapshot.leafId === leafId && snapshot.model === model) return snapshot;
 		const branch = manager.getBranch();
 		const stats = getSessionStats(branch, currentCtx.modelRegistry);
-		const usage = currentCtx.getContextUsage();
+		const usage = readContextUsage(currentCtx, branch);
 		// Boundary edits commit after turn_end, which may already have rendered the old projection.
 		const contextChangeId = branch.reduce<string | undefined>((latest, entry) =>
 			entry.type === "context_edit" || entry.type === "compaction" ? entry.id : latest, undefined);
@@ -1263,11 +1283,16 @@ export default function (pi: ExtensionAPI) {
 		requestRender();
 	});
 	pi.on("message_end", async (_event: any, ctx: any) => updateCtx(ctx));
-	pi.on("turn_end", async (_event: any, ctx: any) => {
+	// Not turn_end: Pi rebuilds the whole context for each of its handlers. The next turn's start or the run's end follows it.
+	const refreshAfterTurn = async (event: { type: "turn_start" | "agent_end"; turnIndex?: number }, ctx: ExtensionContext) => {
+		// A run's first turn follows no turn.
+		if (event.turnIndex === 0) return;
 		skillsDirty = true;
 		updateCtx(ctx);
 		refreshGit();
-	});
+	};
+	pi.on("turn_start", refreshAfterTurn);
+	pi.on("agent_end", refreshAfterTurn);
 	pi.on("session_compact", async (_event: any, ctx: any) => {
 		skillsDirty = true;
 		updateCtx(ctx);

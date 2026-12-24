@@ -66,12 +66,13 @@ extensionStatuses.clear();
 
 assert.deepEqual(afterFirstRender, { branch: 1, context: 1, history: 1, name: 1, commands: 1 }, "Header and footer must share one usage read");
 
-const assistant = (input, cacheRead, totalCost) => ({
+// totalTokens is the context size after the response, as this made-up Pi reports it.
+const assistant = (input, cacheRead, totalCost, totalTokens) => ({
   role: "assistant", stopReason: "stop", content: [], timestamp: 100,
-  usage: { input, cacheRead, output: 10_000, cacheWrite: 0, cost: { total: totalCost } },
+  usage: { input, cacheRead, output: 10_000, cacheWrite: 0, totalTokens, cost: { total: totalCost } },
 });
 const firstAssistant = assistant(20_000, 80_000, 1);
-const secondAssistant = assistant(30_000, 70_000, 2);
+const secondAssistant = assistant(30_000, 70_000, 2, 150_000);
 branch = [{ type: "message", message: firstAssistant }, { type: "message", message: secondAssistant }];
 leafId = "leaf-2";
 tokens = 150_000;
@@ -84,12 +85,12 @@ assert.match(output, /75\.0% session/);
 assert.match(output, /miss 30k re-billed/);
 assert.match(output, /75\.0% session \(150k reused\)/);
 assert.doesNotMatch(output, /reused \/| new/);
-assert.equal(calls.history, 1, "Message appends must not rescan skills before turn_end");
+assert.equal(calls.history, 1, "Message appends must not rescan skills before agent_end");
 
 // Pi dispatches message_end before persisting the message.
 await emit("message_end");
 render();
-branch.push({ type: "message", message: assistant(50_000, 50_000, 3) });
+branch.push({ type: "message", message: assistant(50_000, 50_000, 3, 180_000) });
 leafId = "leaf-3";
 tokens = 180_000;
 output = render();
@@ -127,7 +128,7 @@ messages = [
   { role: "user", content: '<skill name="tdd" location="/skills/tdd/SKILL.md">Test first.</skill>' },
   firstAssistant,
 ];
-await emit("turn_end");
+await emit("agent_end");
 output = render();
 assert.match(output, /tdd -80k/);
 const afterTurn = { ...calls };

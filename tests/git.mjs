@@ -112,7 +112,8 @@ equal(place(), "", "A detached HEAD must not show as a branch in the first frame
 await letGitFinish();
 head = "main";
 
-const endRound = () => goesOn("turn_end");
+// The next turn's start is what follows a tool round.
+const endRound = () => goesOn("turn_start", { turnIndex: 1 });
 
 repository = { branch: "main", status: " M index.ts\n" };
 ok(await endRound(), "A tool round must end without waiting for git");

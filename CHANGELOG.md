@@ -5,7 +5,7 @@
 ## Unreleased
 
 - Opening Pi, `/reload` and `/new` no longer wait for Git. The branch shows at once, and the `*` as soon as Git answers.
-- In a huge repository, where Git is slow, the footer now rests after each read for as long as the read took, up to a minute.
+- Tool rounds in very long sessions are faster: the footer reads the session much less often.
 
 ## 0.1.27
 

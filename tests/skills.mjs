@@ -271,15 +271,15 @@ currentTokens = 500_000;
 const unchangedDuringStreaming = widgetFactory(tui, theme).render(160);
 assert(
 	unchangedDuringStreaming[1].includes("<fg:dim> -234k</fg>"),
-	"Rendering recomputed skill state before turn_end",
+	"Rendering recomputed skill state before agent_end",
 );
-const turnEnd = handlers.get("turn_end");
-assert(turnEnd, "Custom footer did not register turn_end");
-await turnEnd({ type: "turn_end" }, extensionContext);
+const runEnd = handlers.get("agent_end");
+assert(runEnd, "Custom footer did not register agent_end");
+await runEnd({ type: "agent_end" }, extensionContext);
 const agedHeaderLines = widgetFactory(tui, theme).render(160);
 assert(
 	agedHeaderLines[1].includes("<fg:dim> -250k</fg>"),
-	`turn_end did not refresh the token age: ${JSON.stringify(agedHeaderLines)}`,
+	`agent_end did not refresh the token age: ${JSON.stringify(agedHeaderLines)}`,
 );
 
 const sessionCompact = handlers.get("session_compact");
@@ -746,17 +746,17 @@ deepEqual(
 // The asterisk is part of the name, so it survives every ladder step until its skill hides behind +N.
 const ladderNames = ["theory-of-mind", "cleanup", "cautious-refactor", "ai-to-delegated", "tdd", "herdr"];
 const ladderFiles = Object.fromEntries(ladderNames.filter((name) => name !== "cleanup").map((name) => [name, writeSkill(`${name}/SKILL.md`, `Use ${name}.\n`)]));
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 setCleanup(cleanupFile);
 effectiveMessages = [
 	...ladderNames.map((name) => name === "cleanup" ? piBlock(name, cleanup.filePath, cleanupBody) : piBlock(name, ladderFiles[name], `Use ${name}.`)),
 	{ role: "assistant", content: [], stopReason: "stop", timestamp: 610, usage: usage(100_000) },
 ];
-await turnEnd({ type: "turn_end" }, extensionContext);
-assert(!ansiWidget.render(80).at(-1).includes("*"), "A turn_end after the file was restored must clear the asterisk");
+await runEnd({ type: "agent_end" }, extensionContext);
+assert(!ansiWidget.render(80).at(-1).includes("*"), "A agent_end after the file was restored must clear the asterisk");
 writeFileSync(ladderFiles["cautious-refactor"], "Use it differently.\n");
 setCleanup(cleanupFile.replace("Reclaim", "Free"));
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 for (const { columns, rows, step, expected } of [
 	{ columns: 80, rows: 40, step: "the fullest layout", expected: [" theory-of-mind -18k · cleanup* -18k · cautious-refactor* -18k", " ai-to-delegated -18k · tdd -18k · herdr -18k"] },
 	{ columns: 60, rows: 22, step: "no token ages", expected: [" theory-of-mind · cleanup* · cautious-refactor*", " ai-to-delegated · tdd · herdr"] },
@@ -783,7 +783,7 @@ effectiveMessages = [
 	{ role: "assistant", content: [], stopReason: "stop", timestamp: 620, usage: usage(100_000) },
 ];
 tui.terminal.rows = 40;
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 deepEqual(plainRows(80), [" bad-yaml -18k · a-directory -18k · a-loop -18k · no-access -18k"], "The usable files must start clean");
 for (const [name, make] of Object.entries(unusable)) {
 	rmSync(unusablePaths[name], { recursive: true, force: true });
@@ -792,7 +792,7 @@ for (const [name, make] of Object.entries(unusable)) {
 assert(fileText(unusablePaths["no-access"]) === null, "The no-access fixture must be unreadable: run the tests as a non-root user");
 mock.timers.tick(60_000);
 deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "The minute tick must survive and mark invalid YAML, a directory, a symlink loop and an unreadable file");
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 deepEqual(plainRows(80), [" bad-yaml* -18k · a-directory* -18k · a-loop* -18k · no-access* -18k"], "A session event must survive and mark the same files");
 chmodSync(unusablePaths["no-access"], 0o644);
 
@@ -813,7 +813,7 @@ effectiveMessages = [
 	...read("plain", agentsFile("plain"), "Use plain.\n"),
 	{ role: "assistant", content: [], stopReason: "stop", timestamp: 630, usage: usage(100_000) },
 ];
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "A skill read through its symlink's target must show its pill, beside a plain one");
 
 // Matching runs on refresh only: repointing the link changes its real path, which no redraw may notice.
@@ -824,11 +824,11 @@ for (let redraw = 0; redraw < 50; redraw += 1) ansiWidget.render(80);
 deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "A plain redraw must not follow symlinks again");
 mock.timers.tick(60_000);
 deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "The minute tick must not follow symlinks again");
-await turnEnd({ type: "turn_end" }, extensionContext);
-deepEqual(plainRows(80), [" plain -18k"], "turn_end must match against the link's new real path");
+await runEnd({ type: "agent_end" }, extensionContext);
+deepEqual(plainRows(80), [" plain -18k"], "agent_end must match against the link's new real path");
 rmSync(join(piSkills, "create-project"));
 symlinkSync(join(agentsSkills, "create-project"), join(piSkills, "create-project"));
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 
 // A skill deleted between turns: realpath cannot follow a missing file, and the footer neither crashes nor drops the mark.
 effectiveMessages = [
@@ -836,13 +836,13 @@ effectiveMessages = [
 	...read("plain", agentsFile("plain"), "Use plain.\n"),
 	{ role: "assistant", content: [], stopReason: "stop", timestamp: 640, usage: usage(100_000) },
 ];
-await turnEnd({ type: "turn_end" }, extensionContext);
+await runEnd({ type: "agent_end" }, extensionContext);
 deepEqual(plainRows(80), [" create-project -117k · plain -18k"], "The skills must start clean");
 rmSync(join(agentsSkills, "create-project"), { recursive: true });
 rmSync(join(agentsSkills, "plain"), { recursive: true });
 mock.timers.tick(60_000);
 deepEqual(plainRows(80), [" create-project* -117k · plain* -18k"], "The minute tick must mark deleted skills, behind a dangling link or not");
-await turnEnd({ type: "turn_end" }, extensionContext);
-deepEqual(plainRows(80), [" create-project* -117k · plain* -18k"], "turn_end must keep deleted skills' pills and mark them");
+await runEnd({ type: "agent_end" }, extensionContext);
+deepEqual(plainRows(80), [" create-project* -117k · plain* -18k"], "agent_end must keep deleted skills' pills and mark them");
 
 console.log("custom-footer skill tracking regression ok");
