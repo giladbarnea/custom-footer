@@ -61,7 +61,7 @@ async function fixture({ persisted = false } = {}) {
 		await session.bindExtensions({
 			uiContext: {
 				setFooter(factory) {
-					footer = factory(tui, theme, { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+					footer = factory(tui, theme, { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
 				},
 				setWidget(_name, factory) { header = factory(tui, theme); },
 				notify() {},

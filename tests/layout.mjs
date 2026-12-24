@@ -62,7 +62,7 @@ const endRound = async () => {
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 const tui = { terminal: { rows: 60 }, requestRender() {} };
 const header = headerFactory(tui, theme);
-const footer = footerFactory(tui, theme, { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+const footer = footerFactory(tui, theme, { getGitBranch: () => branchName, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
 const headerAt = (width) => header.render(width).map(stripVTControlCharacters);
 const footerAt = (width) => footer.render(width).map(stripVTControlCharacters);
 
@@ -477,7 +477,7 @@ const colorTheme = {
 	bg: (_token, text) => text,
 	bold: (text) => text,
 };
-const colorFooter = footerFactory(tui, colorTheme, { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+const colorFooter = footerFactory(tui, colorTheme, { getGitBranch: () => branchName, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
 const paint = (token, text) => colorTheme.fg(token, text);
 const paceAt = (width) => colorFooter.render(width)[0].split(paint("dim", "pace ")).at(-1);
 

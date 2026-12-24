@@ -1,8 +1,18 @@
 #!/usr/bin/env node
 import { deepEqual, equal, ok } from "node:assert/strict";
-import { setImmediate as settled, setTimeout as sleep } from "node:timers/promises";
+import { syncBuiltinESMExports } from "node:module";
+import timers, { setImmediate as settled, setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
+
+// Record the pauses the footer asks for. It takes the timer as it is when it loads, below.
+const pauses = [];
+const startTimer = timers.setTimeout;
+timers.setTimeout = (milliseconds, ...rest) => {
+	pauses.push(milliseconds);
+	return startTimer(milliseconds, ...rest);
+};
+syncBuiltinESMExports();
 
 const jiti = createJiti(import.meta.url);
 const loaded = await jiti.import("../index.ts");
@@ -74,6 +84,9 @@ async function goesOn(event, details = {}) {
 
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 const tui = { requestRender() { renderRequests += 1; } };
+// Pi's own branch, which it reads from .git/HEAD without running git.
+let head = "main";
+const footerData = { getGitBranch: () => head, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() };
 let footer;
 const place = () => stripVTControlCharacters(footer.render(200)[0]).split("  workspace/")[0].trim();
 
@@ -82,13 +95,22 @@ for (const reason of ["startup", "reload", "new"]) {
 	if (reason !== "startup") await handlers.get("session_shutdown")({ type: "session_shutdown", reason }, context);
 	footerFactory = undefined;
 	ok(await goesOn("session_start", { reason }), `A session start (${reason}) must end without waiting for git`);
-	footer = footerFactory(tui, theme, { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
-	equal(place(), "", `Until git answers, the footer (${reason}) shows no branch`);
+	footer = footerFactory(tui, theme, footerData);
+	equal(place(), "\uf126 main ·", `The footer's first frame (${reason}) must already show the branch`);
 	const rendersBeforeAnswer = renderRequests;
 	await letGitFinish();
-	equal(place(), "\uf126 main ·", `The footer (${reason}) must show the branch once git answers`);
+	equal(place(), "\uf126 main ·", `The footer (${reason}) must keep the branch once git answers`);
 	ok(renderRequests > rendersBeforeAnswer, `Git's answer must redraw the footer (${reason})`);
 }
+
+// Pi says "detached" for a detached HEAD, where git names no branch.
+await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "resume" }, context);
+head = "detached";
+await goesOn("session_start", { reason: "resume" });
+footer = footerFactory(tui, theme, footerData);
+equal(place(), "", "A detached HEAD must not show as a branch in the first frame");
+await letGitFinish();
+head = "main";
 
 const endRound = () => goesOn("turn_end");
 
@@ -132,6 +154,16 @@ for (const asked of ["during the read", "after it"]) {
 	await answerRead();
 	await sleep(300);
 }
+
+// performance.now() counts the time a Mac sleeps. A read the lid closed on must not put off the next one for hours.
+const clock = performance.now.bind(performance);
+let slept = 0;
+performance.now = () => clock() + slept;
+ok(await endRound(), "The round before the sleep must not wait");
+slept = 8 * 60 * 60 * 1000;
+await answerRead();
+equal(pauses.at(-1), 60_000, "After an eight-hour read, the pause must be one minute");
+performance.now = clock;
 
 await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, context);
 console.log("custom-footer git regression ok");

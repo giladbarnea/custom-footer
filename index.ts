@@ -50,7 +50,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs, getPromptCacheTtlMs, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
-import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import {
@@ -374,6 +374,15 @@ function formatDecimal(value: number, maxPlaces = 2): string {
 
 function currentDirectoryName(cwd: string): string {
 	return cwd.split("/").pop() || cwd;
+}
+
+/** Pi's own branch, read from .git/HEAD without waiting. Pi says "detached" where `git branch --show-current` names no branch.
+ * @example
+ * headBranch({ getGitBranch: () => "detached" }) // null
+ */
+function headBranch(footerData: Pick<ReadonlyFooterDataProvider, "getGitBranch">): string | null {
+	const branch = footerData.getGitBranch();
+	return branch === "detached" ? null : branch;
 }
 
 function normalizeDisplayValue(value: string): string {
@@ -1143,7 +1152,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	/** Read git and redraw. Reads run one at a time, each followed by a pause as long as it took, so a slow repository does not keep git running without a break. Requests made meanwhile share a single next read, so the last answer drawn is the newest. */
+	/** Read git and redraw. Reads run one at a time, each followed by a pause as long as it took, up to a minute, so a slow repository does not keep git running without a break. Requests made meanwhile share a single next read, so the last answer drawn is the newest. */
 	function refreshGit(): void {
 		if (gitReadQueued) return;
 		gitReadQueued = true;
@@ -1152,7 +1161,8 @@ export default function (pi: ExtensionAPI) {
 			const startedAt = performance.now();
 			await readGit();
 			requestRender();
-			await sleep(performance.now() - startedAt, undefined, { ref: false });
+			// The clock counts a Mac's sleep, so a read the lid closed on would otherwise put off the next one for hours.
+			await sleep(Math.min(performance.now() - startedAt, MINUTE_MS), undefined, { ref: false });
 		});
 	}
 
@@ -1188,8 +1198,10 @@ export default function (pi: ExtensionAPI) {
 
 		ctx.ui.setFooter((tui: any, theme: any, footerData: any) => {
 			tuiRef = tui;
+			// The first frame must not wait for git to name the branch.
+			gitBranch = headBranch(footerData);
 			const unsub = footerData.onBranchChange(() => {
-				gitBranch = footerData.getGitBranch();
+				gitBranch = headBranch(footerData);
 				refreshGit();
 			});
 			return {

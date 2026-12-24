@@ -20,7 +20,7 @@ let messages = [];
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 const tui = { terminal: { rows: 60 }, requestRender() {} };
 const extensionStatuses = new Map();
-const footerData = { onBranchChange: () => () => {}, getExtensionStatuses: () => extensionStatuses };
+const footerData = { getGitBranch: () => "main", onBranchChange: () => () => {}, getExtensionStatuses: () => extensionStatuses };
 const context = {
   cwd: "/workspace",
   model: { name: "model-1", contextWindow },

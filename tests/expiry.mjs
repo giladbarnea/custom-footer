@@ -89,7 +89,7 @@ await handlers.get("session_start")({ type: "session_start", reason: "startup" }
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 let renderRequests = 0;
 const tui = { terminal: { rows: 60 }, requestRender() { renderRequests += 1; } };
-const footerData = { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() };
+const footerData = { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() };
 let footer = footerFactory(tui, theme, footerData);
 const footerAt = (width) => footer.render(width).map(stripVTControlCharacters);
 
