@@ -47,6 +47,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs, getPromptCacheTtlMs, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
@@ -935,7 +936,7 @@ export default function (pi: ExtensionAPI) {
 	let skillsDirty = true;
 	let skillContextChangeId: string | undefined;
 	let snapshot: FooterSnapshot | undefined;
-	// Pi does not wait for git after a tool round, so rounds can ask faster than git answers.
+	// Pi does not wait for git, so it can be asked faster than it answers.
 	let gitRead: Promise<void> = Promise.resolve();
 	let gitReadQueued = false;
 
@@ -1142,16 +1143,17 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	/** Read git and redraw. Reads run one at a time, and requests made during one share a single next one, so the last answer drawn is the newest. */
-	function refreshGit(): Promise<void> {
-		if (gitReadQueued) return gitRead;
+	/** Read git and redraw. Reads run one at a time, each followed by a pause as long as it took, so a slow repository does not keep git running without a break. Requests made meanwhile share a single next read, so the last answer drawn is the newest. */
+	function refreshGit(): void {
+		if (gitReadQueued) return;
 		gitReadQueued = true;
 		gitRead = gitRead.then(async () => {
 			gitReadQueued = false;
+			const startedAt = performance.now();
 			await readGit();
 			requestRender();
+			await sleep(performance.now() - startedAt, undefined, { ref: false });
 		});
-		return gitRead;
 	}
 
 	function requestRender(): void {
@@ -1182,13 +1184,13 @@ export default function (pi: ExtensionAPI) {
 			requestRender();
 		}, MINUTE_MS);
 		minuteTimer.unref();
-		await refreshGit();
+		refreshGit();
 
 		ctx.ui.setFooter((tui: any, theme: any, footerData: any) => {
 			tuiRef = tui;
 			const unsub = footerData.onBranchChange(() => {
 				gitBranch = footerData.getGitBranch();
-				void refreshGit();
+				refreshGit();
 			});
 			return {
 				dispose: unsub,
@@ -1252,7 +1254,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("turn_end", async (_event: any, ctx: any) => {
 		skillsDirty = true;
 		updateCtx(ctx);
-		void refreshGit();
+		refreshGit();
 	});
 	pi.on("session_compact", async (_event: any, ctx: any) => {
 		skillsDirty = true;

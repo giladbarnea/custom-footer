@@ -3,7 +3,7 @@ import { deepEqual, ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as gitAnswered } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { createJiti } from "jiti";
 
@@ -51,7 +51,10 @@ customFooter({
 	getCommands: () => [],
 });
 await handlers.get("session_start")({ type: "session_start", reason: "startup" }, context);
-/** End a tool round. Pi does not wait for git, so the test does. */
+/** Pi does not wait for git, so the test does, past the short pause between two reads. */
+const gitAnswered = () => sleep(20);
+await gitAnswered();
+/** End a tool round. */
 const endRound = async () => {
 	await handlers.get("turn_end")({ type: "turn_end" }, context);
 	await gitAnswered();
