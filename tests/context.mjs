@@ -26,6 +26,7 @@ async function fixture({ persisted = false, withFooter = true } = {}) {
 	const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 1 }, retry: { enabled: false } });
 	let edits = [];
 	let firstKeptEntryId;
+	let events;
 	let header;
 	let footer;
 	const errors = [];
@@ -40,6 +41,7 @@ async function fixture({ persisted = false, withFooter = true } = {}) {
 				...(withFooter ? [customFooter] : []),
 				createCodemodeExtension({ models: false }),
 				(pi) => {
+					events = pi.events;
 					pi.registerProvider(faux.provider);
 					pi.registerVirtualModel({
 						provider: "footer-router", id: "router", name: "Router", contextWindow: 2_000_000,
@@ -88,6 +90,18 @@ async function fixture({ persisted = false, withFooter = true } = {}) {
 			const sessionFile = manager.getSessionFile();
 			await close();
 			manager = SessionManager.open(sessionFile);
+			await start();
+		},
+		/** What pi-shallow-fork does with saved records: only those an extension asks for come along. */
+		async reopenShallowFork() {
+			const types = new Set();
+			events.emit("shallow-fork:records", types);
+			const kept = manager.getBranch().filter((entry) => entry.type !== "custom" || types.has(entry.customType));
+			const file = join(directory, "fork.jsonl");
+			const lines = [manager.getHeader(), ...kept.map((entry, index) => ({ ...entry, parentId: kept[index - 1]?.id ?? null }))];
+			await writeFile(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+			await close();
+			manager = SessionManager.open(file);
 			await start();
 		},
 		async dispose() {
@@ -419,6 +433,21 @@ test("reopening a persisted session with a fresh footer keeps a delivered codemo
 		assert.match(setup.render(), /skill-beta/);
 		await setup.edit(nested.id, nested.message.content);
 		assert.match(setup.render(), /skill-alpha/, "Restoring the original result must restore the skill after reopening");
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("a shallow fork lists the skills that a script and a bash command loaded, because the footer asks for its records", async () => {
+	const setup = await fixture({ persisted: true });
+	try {
+		const [alpha, beta] = setup.skills;
+		await setup.runScript(`text(await tools.read({ path: ${JSON.stringify(alpha.filePath)} }));`);
+		await setup.runBash(`cat ${JSON.stringify(beta.filePath)}`);
+		await setup.reopenShallowFork();
+		assert.match(setup.render(), /skill-alpha/);
+		assert.match(setup.render(), /skill-beta/);
+		assert.deepEqual(setup.errors, []);
 	} finally {
 		await setup.dispose();
 	}

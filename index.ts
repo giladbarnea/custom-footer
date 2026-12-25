@@ -1203,6 +1203,11 @@ export default function (pi: ExtensionAPI) {
 		requestRender();
 	});
 
+	// pi-shallow-fork leaves saved records behind, except the types that a loaded extension adds here.
+	pi.events.on("shallow-fork:records", (types) => {
+		(types as Set<string>).add(SKILL_FILE_RECORDING_ENTRY);
+	});
+
 	pi.on("session_start", async (_event: any, ctx: any) => {
 		currentCtx = ctx;
 		snapshot = undefined;
