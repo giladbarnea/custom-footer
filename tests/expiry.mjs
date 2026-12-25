@@ -89,7 +89,7 @@ await handlers.get("session_start")({ type: "session_start", reason: "startup" }
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 let renderRequests = 0;
 const tui = { terminal: { rows: 60 }, requestRender() { renderRequests += 1; } };
-const footerData = { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() };
+const footerData = { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() };
 let footer = footerFactory(tui, theme, footerData);
 const footerAt = (width) => footer.render(width).map(stripVTControlCharacters);
 
@@ -105,7 +105,8 @@ const keepWarm = (at, data) => ({ type: "custom", customType: "keep-cache-warm",
 const keepWarmTool = [{ name: "keep_cache_warm" }];
 const show = (scenario, state) => {
 	({ settings = {}, tools = [], branch, now } = state);
-	context.model = state.model ?? model;
+	// The footer divides by the model's window, so it is the made-up Pi's 200k.
+	context.model = { ...(state.model ?? model), contextWindow: 200_000 };
 	leafId = scenario;
 };
 /** The expiry fact in the widest footer, or "none". */

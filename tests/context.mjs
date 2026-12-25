@@ -10,7 +10,7 @@ import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, Ses
 const customFooter = (await createJiti(import.meta.url).import("../index.ts")).default;
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 
-async function fixture({ persisted = false } = {}) {
+async function fixture({ persisted = false, withFooter = true } = {}) {
 	const directory = await mkdtemp(join(tmpdir(), "footer-context-"));
 	const skills = await Promise.all(["skill-alpha", "skill-beta"].map(async (name) => {
 		const baseDir = join(directory, name);
@@ -37,10 +37,14 @@ async function fixture({ persisted = false } = {}) {
 			noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 			skillsOverride: () => ({ skills, diagnostics: [] }),
 			extensionFactories: [
-				customFooter,
+				...(withFooter ? [customFooter] : []),
 				createCodemodeExtension({ models: false }),
 				(pi) => {
 					pi.registerProvider(faux.provider);
+					pi.registerVirtualModel({
+						provider: "footer-router", id: "router", name: "Router", contextWindow: 2_000_000,
+						route: () => ({ model: faux.getModel(), thinkingLevel: "off" }),
+					});
 					pi.on("session_before_compact", (event) => ({
 						compaction: { summary: "Earlier skills were summarized.", firstKeptEntryId, tokensBefore: event.preparation.tokensBefore },
 					}));
@@ -61,7 +65,7 @@ async function fixture({ persisted = false } = {}) {
 		await session.bindExtensions({
 			uiContext: {
 				setFooter(factory) {
-					footer = factory(tui, theme, { onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+					footer = factory(tui, theme, { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
 				},
 				setWidget(_name, factory) { header = factory(tui, theme); },
 				notify() {},
@@ -159,6 +163,74 @@ test("the real Pi footer renders one cache summary and drops only its optional s
 	} finally {
 		await setup.dispose();
 	}
+});
+
+test("the context numbers are Pi's: from the last entries, and from Pi itself after a context edit", async () => {
+	const setup = await fixture();
+	try {
+		setup.manager.appendMessage({ role: "user", content: "x", timestamp: Date.now() });
+		setup.manager.appendMessage({
+			...fauxAssistantMessage("Answer."),
+			provider: "footer-test", model: "local",
+			usage: {
+				input: 399_990, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 400_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		});
+		const followUp = setup.manager.appendMessage({ role: "user", content: "y".repeat(400_000), timestamp: Date.now() });
+		assert.equal(setup.session.getContextUsage().tokens, 500_000, "Pi counts the response's usage and a quarter of the later characters");
+		assert.match(setup.footerAt(240), /context \S50% {2}500k \/ 1\.0M tokens/);
+		setup.manager.appendContextEdit(followUp, { content: "y".repeat(40_000) });
+		assert.equal(setup.session.getContextUsage().tokens, 10_003, "After an edit Pi no longer trusts the response's usage");
+		assert.match(setup.footerAt(240), /context \S1% {2}10k \/ 1\.0M tokens/);
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("with a model that routes to other models, the window is the routed model's, as in Pi", async () => {
+	const setup = await fixture();
+	try {
+		// Pi routes only to a provider with credentials.
+		await setup.session.modelRuntime.setRuntimeApiKey("footer-test", "unused");
+		await setup.session.setModel(setup.session.modelRuntime.getModel("footer-router", "router"));
+		setup.faux.setResponses([fauxAssistantMessage("Routed.")]);
+		await setup.session.prompt("Answer through the router.");
+		assert.equal(setup.session.getContextUsage().contextWindow, 1_000_000);
+		assert.match(setup.footerAt(240), / \/ 1\.0M tokens/, "The router's own 2M window is only what Pi shows before the first response");
+		assert.deepEqual(setup.errors, []);
+	} finally {
+		await setup.dispose();
+	}
+});
+
+test("with the footer, a run makes Pi read the whole context only once more per model request", async () => {
+	const reads = [];
+	for (const withFooter of [false, true]) {
+		const setup = await fixture({ withFooter });
+		// Before a session's first response only Pi knows the size, so the count starts after one.
+		setup.faux.setResponses([fauxAssistantMessage("Ready.")]);
+		await setup.session.prompt("Start.");
+		const prototype = Object.getPrototypeOf(setup.manager);
+		const { buildSessionProjection } = prototype;
+		let count = 0;
+		prototype.buildSessionProjection = function (...args) {
+			count += 1;
+			return buildSessionProjection.apply(this, args);
+		};
+		try {
+			const toolRound = () => fauxAssistantMessage(fauxToolCall("read", { path: setup.skills[0].filePath }));
+			setup.faux.setResponses([toolRound(), toolRound(), toolRound(), fauxAssistantMessage("Done.")]);
+			await setup.session.prompt("Work.");
+			assert.equal(setup.faux.state.callCount, 5);
+			reads.push(count);
+		} finally {
+			prototype.buildSessionProjection = buildSessionProjection;
+			await setup.dispose();
+		}
+	}
+	const [without, withFooter] = reads;
+	assert.equal(withFooter - without, 4, `Pi read the context ${without} times without the footer and ${withFooter} times with it`);
 });
 
 test("compaction removes summarized skills while retaining verbatim skills", async () => {

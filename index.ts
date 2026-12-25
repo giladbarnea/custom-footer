@@ -47,9 +47,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { CACHE_WARMING_MAX_IDLE_AGE_MS, evaluateCacheWarming, getCacheWarmingDelayMs, getPromptCacheTtlMs, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
-import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, estimateTokens, getLastAssistantUsage, sessionEntryToContextMessages, SettingsManager, type ExtensionAPI, type ExtensionContext, type ReadonlyFooterDataProvider, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import {
@@ -373,6 +374,15 @@ function formatDecimal(value: number, maxPlaces = 2): string {
 
 function currentDirectoryName(cwd: string): string {
 	return cwd.split("/").pop() || cwd;
+}
+
+/** Pi's own branch, read from .git/HEAD without waiting. Pi says "detached" where `git branch --show-current` names no branch.
+ * @example
+ * headBranch({ getGitBranch: () => "detached" }) // null
+ */
+function headBranch(footerData: Pick<ReadonlyFooterDataProvider, "getGitBranch">): string | null {
+	const branch = footerData.getGitBranch();
+	return branch === "detached" ? null : branch;
 }
 
 function normalizeDisplayValue(value: string): string {
@@ -899,6 +909,26 @@ function getContextPercent(
 	};
 }
 
+/**
+ * Pi's getContextUsage() reading, taken from the branch's last entries: Pi rebuilds the whole context for each call.
+ * Asks Pi where the entries do not tell: for a virtual model, whose window is the routed model's, and until the first response after a context edit or compaction.
+ */
+function readContextUsage(ctx: ExtensionContext, branch: readonly SessionEntry[]): ReturnType<ExtensionContext["getContextUsage"]> {
+	const contextWindow = ctx.model && ctx.model.api !== "pi-virtual" ? ctx.model.contextWindow : 0;
+	let tokens = 0;
+	for (let index = branch.length - 1; index >= 0 && contextWindow > 0; index -= 1) {
+		const entry = branch[index]!;
+		if (entry.type === "context_edit" || entry.type === "compaction") break;
+		const usage = getLastAssistantUsage([entry]);
+		if (usage) {
+			tokens += calculateContextTokens(usage);
+			return { tokens, contextWindow, percent: (tokens / contextWindow) * 100 };
+		}
+		for (const message of sessionEntryToContextMessages(entry)) tokens += estimateTokens(message);
+	}
+	return ctx.getContextUsage();
+}
+
 function formatModel(model: any): string {
 	const rawName = model?.name || model?.id || "no-model";
 	const words = rawName.split(/\s+/);
@@ -935,7 +965,7 @@ export default function (pi: ExtensionAPI) {
 	let skillsDirty = true;
 	let skillContextChangeId: string | undefined;
 	let snapshot: FooterSnapshot | undefined;
-	// Pi does not wait for git after a tool round, so rounds can ask faster than git answers.
+	// Pi does not wait for git, so it can be asked faster than it answers.
 	let gitRead: Promise<void> = Promise.resolve();
 	let gitReadQueued = false;
 
@@ -972,7 +1002,7 @@ export default function (pi: ExtensionAPI) {
 		if (snapshot && snapshot.manager === manager && snapshot.sessionId === sessionId && snapshot.leafId === leafId && snapshot.model === model) return snapshot;
 		const branch = manager.getBranch();
 		const stats = getSessionStats(branch, currentCtx.modelRegistry);
-		const usage = currentCtx.getContextUsage();
+		const usage = readContextUsage(currentCtx, branch);
 		// Boundary edits commit after turn_end, which may already have rendered the old projection.
 		const contextChangeId = branch.reduce<string | undefined>((latest, entry) =>
 			entry.type === "context_edit" || entry.type === "compaction" ? entry.id : latest, undefined);
@@ -1142,16 +1172,18 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	/** Read git and redraw. Reads run one at a time, and requests made during one share a single next one, so the last answer drawn is the newest. */
-	function refreshGit(): Promise<void> {
-		if (gitReadQueued) return gitRead;
+	/** Read git and redraw. Reads run one at a time, each followed by a pause as long as it took, up to a minute, so a slow repository does not keep git running without a break. Requests made meanwhile share a single next read, so the last answer drawn is the newest. */
+	function refreshGit(): void {
+		if (gitReadQueued) return;
 		gitReadQueued = true;
 		gitRead = gitRead.then(async () => {
 			gitReadQueued = false;
+			const startedAt = performance.now();
 			await readGit();
 			requestRender();
+			// The clock counts a Mac's sleep, so a read the lid closed on would otherwise put off the next one for hours.
+			await sleep(Math.min(performance.now() - startedAt, MINUTE_MS), undefined, { ref: false });
 		});
-		return gitRead;
 	}
 
 	function requestRender(): void {
@@ -1182,13 +1214,15 @@ export default function (pi: ExtensionAPI) {
 			requestRender();
 		}, MINUTE_MS);
 		minuteTimer.unref();
-		await refreshGit();
+		refreshGit();
 
 		ctx.ui.setFooter((tui: any, theme: any, footerData: any) => {
 			tuiRef = tui;
+			// The first frame must not wait for git to name the branch.
+			gitBranch = headBranch(footerData);
 			const unsub = footerData.onBranchChange(() => {
-				gitBranch = footerData.getGitBranch();
-				void refreshGit();
+				gitBranch = headBranch(footerData);
+				refreshGit();
 			});
 			return {
 				dispose: unsub,
@@ -1249,11 +1283,16 @@ export default function (pi: ExtensionAPI) {
 		requestRender();
 	});
 	pi.on("message_end", async (_event: any, ctx: any) => updateCtx(ctx));
-	pi.on("turn_end", async (_event: any, ctx: any) => {
+	// Not turn_end: Pi rebuilds the whole context for each of its handlers. The next turn's start or the run's end follows it.
+	const refreshAfterTurn = async (event: { type: "turn_start" | "agent_end"; turnIndex?: number }, ctx: ExtensionContext) => {
+		// A run's first turn follows no turn.
+		if (event.turnIndex === 0) return;
 		skillsDirty = true;
 		updateCtx(ctx);
-		void refreshGit();
-	});
+		refreshGit();
+	};
+	pi.on("turn_start", refreshAfterTurn);
+	pi.on("agent_end", refreshAfterTurn);
 	pi.on("session_compact", async (_event: any, ctx: any) => {
 		skillsDirty = true;
 		updateCtx(ctx);
