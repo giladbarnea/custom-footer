@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 0.1.28
 
 - Opening Pi, `/reload` and `/new` no longer wait for Git. The branch shows at once, and the `*` as soon as Git answers.
 - Tool rounds in very long sessions are faster: the footer reads the session much less often.
