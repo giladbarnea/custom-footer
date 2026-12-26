@@ -235,6 +235,7 @@ const fakePi = {
 customFooter(fakePi);
 const extensionContext = {
 	cwd,
+	mode: "tui",
 	getContextUsage: () => ({ tokens: currentTokens, contextWindow: 1_000_000, percent: 48.4 }),
 	model: { name: "test-model" },
 	sessionManager: {
