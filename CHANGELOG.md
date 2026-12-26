@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 0.1.29
 
 - A shallow fork, made with [Shallow Fork](https://github.com/giladbarnea/pi-shallow-fork), still lists the skills that the agent loaded in scripts and Bash commands.
 
