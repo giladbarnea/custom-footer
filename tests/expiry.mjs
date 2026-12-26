@@ -52,6 +52,7 @@ let branch = [];
 let leafId = "leaf-0";
 const context = {
 	cwd: "/workspace",
+	mode: "tui",
 	model,
 	getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 50 }),
 	sessionManager: {

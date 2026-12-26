@@ -1214,12 +1214,15 @@ export default function (pi: ExtensionAPI) {
 		skillsDirty = true;
 		thinkingLevel = pi.getThinkingLevel() ?? "off";
 		clearInterval(minuteTimer);
-		minuteTimer = setInterval(() => {
-			compareSkillFiles();
-			requestRender();
-		}, MINUTE_MS);
-		minuteTimer.unref();
-		refreshGit();
+		// Without a terminal, as in a background teammate, nothing is drawn, so nothing needs refreshing.
+		if (ctx.mode === "tui") {
+			minuteTimer = setInterval(() => {
+				compareSkillFiles();
+				requestRender();
+			}, MINUTE_MS);
+			minuteTimer.unref();
+			refreshGit();
+		}
 
 		ctx.ui.setFooter((tui: any, theme: any, footerData: any) => {
 			tuiRef = tui;
@@ -1294,7 +1297,7 @@ export default function (pi: ExtensionAPI) {
 		if (event.turnIndex === 0) return;
 		skillsDirty = true;
 		updateCtx(ctx);
-		refreshGit();
+		if (ctx.mode === "tui") refreshGit();
 	};
 	pi.on("turn_start", refreshAfterTurn);
 	pi.on("agent_end", refreshAfterTurn);

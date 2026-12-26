@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { createJiti } from "jiti";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -10,7 +11,7 @@ import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, Ses
 const customFooter = (await createJiti(import.meta.url).import("../index.ts")).default;
 const theme = { fg: (_token, text) => text, bg: (_token, text) => text, bold: (text) => text };
 
-async function fixture({ persisted = false, withFooter = true } = {}) {
+async function fixture({ persisted = false, withFooter = true, mode = "tui" } = {}) {
 	const directory = await mkdtemp(join(tmpdir(), "footer-context-"));
 	const skills = await Promise.all(["skill-alpha", "skill-beta"].map(async (name) => {
 		const baseDir = join(directory, name);
@@ -65,6 +66,7 @@ async function fixture({ persisted = false, withFooter = true } = {}) {
 			resourceLoader, settingsManager, sessionManager: manager, tools: ["read", "bash", "edit", "write", "codemode"],
 		}));
 		await session.bindExtensions({
+			mode,
 			uiContext: {
 				setFooter(factory) {
 					footer = factory(tui, theme, { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
@@ -86,9 +88,10 @@ async function fixture({ persisted = false, withFooter = true } = {}) {
 		get manager() { return manager; },
 		faux, skills, render, errors, directory,
 		footerAt: (width) => footer.render(width).join("\n"),
-		async reopen() {
+		async reopen(nextMode = mode) {
 			const sessionFile = manager.getSessionFile();
 			await close();
+			mode = nextMode;
 			manager = SessionManager.open(sessionFile);
 			await start();
 		},
@@ -437,6 +440,46 @@ test("reopening a persisted session with a fresh footer keeps a delivered codemo
 		await setup.dispose();
 	}
 });
+
+// Pi runs a background teammate in "rpc" mode and a side chat in "print" mode.
+for (const mode of ["rpc", "print"]) {
+	test(`a session in ${mode} mode asks Git nothing and keeps no minute timer, and its skills show once a terminal opens it`, async (t) => {
+		const setup = await fixture({ persisted: true, mode });
+		const path = process.env.PATH;
+		try {
+			const bin = join(setup.directory, "bin");
+			const log = join(setup.directory, "git.log");
+			await mkdir(bin);
+			await writeFile(log, "");
+			await writeFile(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${log}'\necho main\n`);
+			await chmod(join(bin, "git"), 0o755);
+			process.env.PATH = `${bin}:${path}`;
+			const intervals = t.mock.method(globalThis, "setInterval").mock;
+			const minuteTimers = () => intervals.calls.filter(({ arguments: [, milliseconds] }) => milliseconds === 60_000).length;
+			// Git's answer is not awaited by Pi, so give a read time to start.
+			const gitCommands = async () => {
+				await sleep(500);
+				return (await readFile(log, "utf8")).split("\n").filter(Boolean);
+			};
+
+			await setup.reopen();
+			await setup.runScript(`text(await tools.read({ path: ${JSON.stringify(setup.skills[0].filePath)} }));`);
+			await setup.runBash(`cat ${JSON.stringify(setup.skills[1].filePath)}`);
+			assert.deepEqual(await gitCommands(), [], "Nothing is drawn, so Git must not run at the start or after a turn");
+			assert.equal(minuteTimers(), 0, "Nothing is drawn, so there must be no minute timer");
+
+			await setup.reopen("tui");
+			assert.match(setup.render(), /skill-alpha -\d/, "The skill a script loaded without a terminal must show in the terminal");
+			assert.match(setup.render(), /skill-beta -\d/, "The skill a bash command loaded without a terminal must show in the terminal");
+			assert.deepEqual(await gitCommands(), ["branch --show-current", "--no-optional-locks status --porcelain"], "In a terminal the footer must read Git at once");
+			assert.match(setup.footerAt(240), / main\*? /, "In a terminal the footer must show the branch");
+			assert.equal(minuteTimers(), 1, "In a terminal the minute timer must run");
+		} finally {
+			process.env.PATH = path;
+			await setup.dispose();
+		}
+	});
+}
 
 test("a shallow fork lists the skills that a script and a bash command loaded, because the footer asks for its records", async () => {
 	const setup = await fixture({ persisted: true });

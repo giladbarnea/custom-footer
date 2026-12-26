@@ -54,6 +54,7 @@ let footerFactory;
 let renderRequests = 0;
 const context = {
 	cwd: "/workspace",
+	mode: "tui",
 	getContextUsage: () => undefined,
 	sessionManager: {
 		getSessionId: () => "session",

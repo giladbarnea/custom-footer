@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- In a session without a terminal, such as a background teammate or a side chat, the footer no longer runs Git or keeps its minute timer. The skill row is still right when you open that session later.
+
 ## 0.1.29
 
 - A shallow fork, made with [Shallow Fork](https://github.com/giladbarnea/pi-shallow-fork), still lists the skills that the agent loaded in scripts and Bash commands.

@@ -26,6 +26,7 @@ let leafId = "leaf-1";
 let cacheReadPricePerMillion = 0;
 const context = {
 	cwd: "/workspace",
+	mode: "tui",
 	model: { name: "model-1", contextWindow: 200_000 },
 	getContextUsage: () => ({ tokens: 150_000, contextWindow: 200_000, percent: 75 }),
 	sessionManager: {
